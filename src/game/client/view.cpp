@@ -1229,6 +1229,10 @@ void CViewRender::Render( vrect_t *rect )
 		{
 			CViewSetup setup = viewEye;
 			SFM_ApplyView( sfmViews[i], setup, i );
+			{
+				CMatRenderContextPtr pRenderContext( materials );
+				pRenderContext->ResetToneMappingScale( sfmViews[i].toneMap );
+			}
 			RenderView( setup, nClearFlags, 0 );
 			if ( i == 0 )
 				SFM_OnViewRendered( setup );

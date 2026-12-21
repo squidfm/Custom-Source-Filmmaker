@@ -505,6 +505,141 @@ private:
 	TextEntry	*m_pFields[ FIELDS ];
 };
 
+//-----------------------------------------------------------------------------
+// Animations that come with a model
+//-----------------------------------------------------------------------------
+class CSFMSequenceList : public Panel
+{
+	DECLARE_CLASS_SIMPLE( CSFMSequenceList, Panel );
+public:
+	enum { ROW = 16 };
+	CSFMSequenceList( Panel *pParent, const std::vector<std::string> &names ) : BaseClass( pParent, "Sequences" ), m_Names( names ), m_nSelected( -1 ), m_hFont( INVALID_FONT )
+	{
+		m_pBar = new ScrollBar( this, "Bar", true );
+		SetFilter( "" );
+	}
+	virtual void ApplySchemeSettings( IScheme *pScheme )
+	{
+		BaseClass::ApplySchemeSettings( pScheme );
+		m_hFont = pScheme->GetFont( "Default", false );
+		SetBgColor( SFM_COLOR_FIELD );
+		SetPaintBackgroundEnabled( true );
+	}
+	void SetFilter( const char *pszFilter )
+	{
+		m_Shown.clear();
+		m_nSelected = -1;
+		for ( size_t i = 0; i < m_Names.size(); ++i )
+		{
+			if ( !m_Names[i].empty() && ( !*pszFilter || V_stristr( m_Names[i].c_str(), pszFilter ) ) )
+				m_Shown.push_back( (int)i );
+		}
+		m_pBar->SetValue( 0 );
+	}
+	int Selected() const { return m_nSelected >= 0 ? m_Shown[ m_nSelected ] : -1; }
+	virtual void OnThink()
+	{
+		m_pBar->SetBounds( GetWide() - 14, 0, 14, GetTall() );
+		m_pBar->SetRange( 0, (int)m_Shown.size() * ROW );
+		m_pBar->SetRangeWindow( GetTall() );
+		m_pBar->SetButtonPressedScrollValue( ROW );
+	}
+	virtual void Paint()
+	{
+		int nFirst = m_pBar->GetValue() / ROW;
+		for ( int i = nFirst; i < (int)m_Shown.size() && i <= nFirst + GetTall() / ROW + 1; ++i )
+		{
+			int y = i * ROW - m_pBar->GetValue();
+			if ( i == m_nSelected )
+			{
+				surface()->DrawSetColor( SFM_COLOR_SELECT );
+				surface()->DrawFilledRect( 0, y, GetWide() - 14, y + ROW );
+			}
+			SFM_DrawText( m_hFont, 6, y + 1, SFM_COLOR_TEXT, 1, m_Names[ m_Shown[i] ].c_str() );
+		}
+		if ( m_Shown.empty() )
+			SFM_DrawText( m_hFont, 6, 6, SFM_COLOR_DIM, 1, "Nothing found" );
+	}
+	virtual void OnMousePressed( MouseCode code )
+	{
+		int x, y;
+		input()->GetCursorPos( x, y );
+		ScreenToLocal( x, y );
+		int n = ( y + m_pBar->GetValue() ) / ROW;
+		m_nSelected = n >= 0 && n < (int)m_Shown.size() ? n : -1;
+	}
+	virtual void OnMouseDoublePressed( MouseCode code )
+	{
+		OnMousePressed( code );
+		if ( m_nSelected >= 0 )
+			PostActionSignal( new KeyValues( "Command", "command", "ok" ) );
+	}
+	virtual void OnMouseWheeled( int delta ) { m_pBar->SetValue( m_pBar->GetValue() - delta * ROW * 3 ); }
+private:
+	std::vector<std::string> m_Names;
+	std::vector<int>	m_Shown;
+	int					m_nSelected;
+	ScrollBar			*m_pBar;
+	HFont				m_hFont;
+};
+
+class CSFMSequenceDialog : public CSFMDialog
+{
+	DECLARE_CLASS_SIMPLE( CSFMSequenceDialog, CSFMDialog );
+public:
+	CSFMSequenceDialog( const char *pszModel, const std::vector<std::string> &names ) : BaseClass( "Import sequence", 460, 560 ), m_Model( pszModel )
+	{
+		m_pLabel = new Label( this, "", "Search" );
+		m_pFilter = new TextEntry( this, "Filter" );
+		m_pFilter->AddActionSignalTarget( this );
+		m_pList = new CSFMSequenceList( this, names );
+		m_pList->AddActionSignalTarget( this );
+		m_pInfo = new Label( this, "", "Starts at the playhead" );
+		m_pOk->SetText( "Import" );
+	}
+	virtual void Activate() { BaseClass::Activate(); m_pFilter->RequestFocus(); }
+	virtual void PerformLayout()
+	{
+		BaseClass::PerformLayout();
+		int w = GetWide(), h = GetTall();
+		m_pLabel->SetBounds( 14, 34, 60, 22 );
+		m_pFilter->SetBounds( 80, 34, w - 94, 22 );
+		m_pList->SetBounds( 14, 62, w - 28, h - 110 );
+		m_pInfo->SetBounds( 14, h - 36, w - 240, 24 );
+	}
+	virtual void OnThink() { BaseClass::OnThink(); m_pOk->SetEnabled( m_pList->Selected() >= 0 ); }
+	MESSAGE_FUNC( OnTextChanged, "TextChanged" )
+	{
+		char sz[128];
+		m_pFilter->GetText( sz, sizeof( sz ) );
+		m_pList->SetFilter( sz );
+	}
+	virtual void OnCommand( const char *pszCommand )
+	{
+		if ( V_stricmp( pszCommand, "ok" ) )
+		{
+			BaseClass::OnCommand( pszCommand );
+			return;
+		}
+		// The session may have changed since; look the model up again
+		const std::vector<sfm::AnimSet> &sets = SFMEd()->AnimSets();
+		for ( size_t i = 0; i < sets.size(); ++i )
+		{
+			if ( sets[i].name == m_Model && sets[i].target && m_pList->Selected() >= 0 )
+			{
+				if ( SFM()->ImportSequence( sets[i].target, m_pList->Selected() ) )
+					Close();
+				return;
+			}
+		}
+	}
+private:
+	std::string	m_Model;
+	Label		*m_pLabel, *m_pInfo;
+	TextEntry	*m_pFilter;
+	CSFMSequenceList *m_pList;
+};
+
 void SFM_OpenDialog( SFMDialog_t dialog )
 {
 	static DHANDLE<CSFMDialog> s_hDialog;
@@ -514,6 +649,17 @@ void SFM_OpenDialog( SFMDialog_t dialog )
 		s_hDialog = new CSFMNewSessionDialog;
 	else if ( dialog == DIALOG_MODELS )
 		s_hDialog = new CSFMModelDialog;
+	else if ( dialog == DIALOG_SEQUENCES )
+	{
+		const sfm::AnimSet *pSet = SFMEd()->SelectedSet();
+		std::vector<std::string> names;
+		if ( !pSet || !pSet->target || !SFM()->ModelSequences( pSet->target, names ) )
+		{
+			SFM()->SetStatus( "Select a model first" );
+			return;
+		}
+		s_hDialog = new CSFMSequenceDialog( pSet->name.c_str(), names );
+	}
 	else
 		s_hDialog = new CSFMRenderDialog;
 	s_hDialog->Activate();

@@ -25,6 +25,8 @@ struct SFMView_t
 	Vector	origin;
 	QAngle	angles;
 	float	fov;				// horizontal, for exactly this rectangle
+	float	toneMap, bloom;
+	float	shiftX, shiftY;		// moves the frustum sideways, as a part of its size. For depth of field.
 };
 
 //-----------------------------------------------------------------------------
@@ -33,7 +35,7 @@ struct SFMView_t
 enum { SFM_MAX_VIEWS = 2 };
 int  SFM_GetViews( SFMView_t *pViews );						// how many times to draw the world, and from where
 void SFM_ApplyView( const SFMView_t &from, CViewSetup &to, int nView );
-bool SFM_ViewSetsExposure();								// for the view being drawn
+float SFM_BloomScale();										// for the view being drawn
 void SFM_OnViewRendered( const CViewSetup &view );			// 3D and post processing done, nothing 2D drawn yet
 int  SFM_ShadowDepthTextureCount( int nDefault );
 void SFM_AttachToGameUI( void *pGameUI );					// takes the place of the main menu
@@ -69,6 +71,16 @@ public:
 	virtual void	Changed() = 0;						// call after editing the session
 
 	virtual bool	AddModel( const char *pszModel, const Vector &origin, const QAngle &angles ) = 0;
+
+	// All of these work on the animation set of a model and start at the playhead
+	virtual bool	ModelSequences( const sfm::DmxElement *pModel, std::vector<std::string> &names ) = 0;	// index = number, "" for unusable ones
+	virtual bool	ImportSequence( sfm::DmxElement *pModel, int nSequence ) = 0;
+	virtual bool	ImportAnimation( sfm::DmxElement *pModel, const char *pszPath ) = 0;		// SMD or DMX
+	virtual bool	AddOverrideMaterials( sfm::DmxElement *pModel ) = 0;
+
+	// Python scripts for animation sets, from the mod and from an installed original SFM
+	virtual const std::vector<std::string> &Scripts() = 0;
+	virtual bool	RunScript( const char *pszName ) = 0;		// on what is selected
 
 	virtual bool	IsRendering() const = 0;
 	virtual bool	StartRender( const char *pszFolder, int nWidth, int nHeight, float flFps, int nSamples, float flShutter ) = 0;
@@ -127,6 +139,16 @@ public:
 	const sfm::Control	*Focus();			// the one the manipulator works on
 	int					SelectionRevision() const { return m_nSelection; }
 
+	// A part of the selected transform: -1 all of it, 0-2 position x y z, 3-5 rotation x y z, 6 position, 7 rotation
+	int					Component() const		{ return m_nComponent; }
+	void				SetComponent( int n )	{ m_nComponent = n; ++m_nSelection; }
+	bool				ShowsCurve( const sfm::Curve &c ) const;
+
+	// What can be picked in a viewport: rigs hide the bones they drive
+	static void			PickableControls( const sfm::AnimSet &set, std::vector<sfm::Control> &out );
+	static bool			IsSelectable( const sfm::DmxElement *pGroup );
+	bool				AddKeys();			// to everything selected, at the playhead
+
 	void				SelectNothing();
 	void				SelectSet( sfm::DmxElement *pSet );
 	void				SelectGroup( sfm::DmxElement *pSet, const sfm::ControlGroup &group );
@@ -147,6 +169,7 @@ public:
 	sfm::DmxElement		*ViewportCamera( int nViewport );	// NULL for the work camera
 	// Moves whatever the viewport looks through
 	void				MoveViewportCamera( int nViewport, const Vector &origin, const QAngle &angles );
+	void				SetViewportFov( int nViewport, float flFov );
 
 private:
 	static void			Collect( const sfm::ControlGroup &g, std::vector<sfm::Control> &out );
@@ -157,7 +180,7 @@ private:
 	std::vector<std::string>	m_SelectedControls;
 	std::vector<sfm::Control>	m_Controls;
 	int							m_nControlsRevision;
-	int							m_nSelection;
+	int							m_nSelection, m_nComponent;
 };
 
 CSFMEditor *SFMEd();

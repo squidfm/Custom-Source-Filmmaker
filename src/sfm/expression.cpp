@@ -112,6 +112,10 @@ int ExpressionProgram::Parse( int nLevel, int nDepth )
 
 	while ( m_ok )
 	{
+		// SFM puts up with expressions that end in an operator, and scripts write some: "(a)+(b)+"
+		Skip();
+		if ( *m_p == '+' && m_p[ 1 + strspn( m_p + 1, " \t" ) ] == '\0' )
+			m_p += strlen( m_p );
 		int op = -1;
 		for ( size_t i = 0; i < sizeof( s_Binary ) / sizeof( s_Binary[0] ) && op < 0; ++i )
 		{

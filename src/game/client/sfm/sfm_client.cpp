@@ -17,7 +17,10 @@
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/itexture.h"
 #include "tier0/icommandline.h"
+#include "materialsystem/imaterial.h"
 #include "tier1/utlmap.h"
+#include "tier1/callqueue.h"
+#include "steam/steam_api.h"
 #include "utlbuffer.h"
 
 #include "sfm_client.h"
@@ -30,7 +33,216 @@ using sfm::Session;
 using sfm::DmxElement;
 using sfm::Transform;
 
+static ConVar sfm_mountsfm( "sfm_mountsfm", "1", FCVAR_ARCHIVE, "Use the models, materials and scripts of an installed original Source Filmmaker" );
 static ConVar sfm_loop( "sfm_loop", "0", FCVAR_ARCHIVE, "Start over when playback reaches the end of the session" );
+
+//-----------------------------------------------------------------------------
+// Materials of a model that the session changes. The model's own ones stay as they are for
+// everybody else, so this makes copies: of the materials, and of the lists that name them.
+//-----------------------------------------------------------------------------
+static KeyValues *LoadVmt( const char *pszMaterial )
+{
+	char szPath[MAX_PATH];
+	V_sprintf_safe( szPath, "materials/%s.vmt", pszMaterial );
+	KeyValues *pKeys = new KeyValues( "vmt" );
+	if ( !pKeys->LoadFromFile( g_pFullFileSystem, szPath, "GAME" ) )
+	{
+		pKeys->deleteThis();
+		return NULL;
+	}
+	// A patch is another material with changes
+	for ( int nDepth = 0; nDepth < 10 && !V_stricmp( pKeys->GetName(), "patch" ); ++nDepth )
+	{
+		KeyValues *pBase = new KeyValues( "vmt" );
+		if ( !pBase->LoadFromFile( g_pFullFileSystem, pKeys->GetString( "include" ), "GAME" ) )
+		{
+			pBase->deleteThis();
+			break;
+		}
+		static const char *sections[] = { "replace", "insert" };
+		KeyValues *pInto = pBase;
+		if ( !V_stricmp( pBase->GetName(), "patch" ) )
+			pInto = pBase->FindKey( "insert", true );
+		for ( int i = 0; i < ARRAYSIZE( sections ); ++i )
+		{
+			KeyValues *pFrom = pKeys->FindKey( sections[i] );
+			for ( KeyValues *p = pFrom ? pFrom->GetFirstSubKey() : NULL; p; p = p->GetNextKey() )
+			{
+				KeyValues *pOld = pInto->FindKey( p->GetName() );
+				if ( pOld )
+				{
+					pInto->RemoveSubKey( pOld );
+					pOld->deleteThis();
+				}
+				pInto->AddSubKey( p->MakeCopy() );
+			}
+		}
+		pKeys->deleteThis();
+		pKeys = pBase;
+	}
+	return pKeys;
+}
+
+// Its path if a model asks for a material of this name
+static std::string ModelMaterial( studiohdr_t *pStudio, int nTexture )
+{
+	std::string name = pStudio->pTexture( nTexture )->pszName(), first;
+	for ( int i = 0; i < pStudio->numcdtextures; ++i )
+	{
+		std::string path = std::string( pStudio->pCdtexture( i ) ) + name;
+		std::replace( path.begin(), path.end(), '\\', '/' );
+		while ( !path.empty() && path[0] == '/' )
+			path.erase( 0, 1 );
+		if ( first.empty() )
+			first = path;
+		if ( g_pFullFileSystem->FileExists( ( "materials/" + path + ".vmt" ).c_str(), "GAME" ) )
+			return path;
+	}
+	return first;
+}
+
+class CSFMMaterials
+{
+public:
+	~CSFMMaterials()
+	{
+		for ( size_t i = 0; i < m_Materials.size(); ++i )
+			Drop( m_Materials[i].material );
+	}
+
+	void Update( const std::vector<DmxElement *> &elements )
+	{
+		while ( m_Materials.size() > elements.size() )
+		{
+			Drop( m_Materials.back().material );
+			m_Materials.pop_back();
+		}
+		m_Materials.resize( elements.size() );
+		for ( size_t i = 0; i < elements.size(); ++i )
+		{
+			// Compared as text: they can be animated like everything else
+			std::string state = elements[i] ? Describe( elements[i] ) : "";
+			Material_t &m = m_Materials[i];
+			if ( state == m.state )
+				continue;
+			m.state = state;
+			KeyValues *pKeys = elements[i] ? LoadVmt( elements[i]->Str( "mtlName" ).c_str() ) : NULL;
+			if ( !pKeys )
+			{
+				if ( elements[i] )
+					Warning( "SFM: there is no material %s\n", elements[i]->Str( "mtlName" ).c_str() );
+				Drop( m.material );
+				m.material = NULL;
+				continue;
+			}
+			AddValues( elements[i], pKeys );
+			if ( m.material && m.shader == pKeys->GetName() )
+			{
+				m.material->SetShaderAndParams( pKeys );
+				pKeys->deleteThis();
+				continue;
+			}
+			Drop( m.material );
+			m.shader = pKeys->GetName();
+			static int s_nCount;
+			char szName[64];
+			V_sprintf_safe( szName, "sfm/override%d", ++s_nCount );
+			m.material = materials->CreateMaterial( szName, pKeys );	// owns the keys
+			if ( m.material )
+				m.material->AddRef();
+		}
+	}
+
+	void Apply( DrawModelState_t &state )
+	{
+		studiohwdata_t *pFrom = state.m_pStudioHWData;
+		if ( !pFrom || m_Materials.empty() )
+			return;
+		// The renderer may look at these a frame later, so every drawing gets lists of its own out of a ring
+		size_t nSize = sizeof( studiohwdata_t ) + pFrom->m_NumLODs * sizeof( studioloddata_t );
+		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
+			nSize += pFrom->m_pLODs[i].numMaterials * sizeof( IMaterial * );
+		static std::vector<char> s_Ring[4096];
+		static int s_nRing;
+		std::vector<char> &buf = s_Ring[ s_nRing++ & 4095 ];
+		buf.resize( nSize );
+		studiohwdata_t *pTo = (studiohwdata_t *)buf.data();
+		*pTo = *pFrom;
+		pTo->m_pLODs = (studioloddata_t *)( pTo + 1 );
+		IMaterial **ppNext = (IMaterial **)( pTo->m_pLODs + pFrom->m_NumLODs );
+		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
+		{
+			pTo->m_pLODs[i] = pFrom->m_pLODs[i];
+			pTo->m_pLODs[i].ppMaterials = ppNext;
+			for ( int k = 0; k < pFrom->m_pLODs[i].numMaterials; ++k )
+				*ppNext++ = k < (int)m_Materials.size() && m_Materials[k].material ? m_Materials[k].material : pFrom->m_pLODs[i].ppMaterials[k];
+		}
+		state.m_pStudioHWData = pTo;
+	}
+
+private:
+	struct Material_t { std::string state, shader; IMaterial *material; Material_t() : material( NULL ) {} };
+
+	static void Release( IMaterial *p )
+	{
+		p->DecrementReferenceCount();
+		p->DeleteIfUnreferenced();
+	}
+	static void Drop( IMaterial *p )
+	{
+		if ( !p )
+			return;
+		CMatRenderContextPtr pRenderContext( materials );
+		ICallQueue *pQueue = pRenderContext->GetCallQueue();
+		if ( pQueue )
+			pQueue->QueueCall( &CSFMMaterials::Release, p );
+		else
+			Release( p );
+	}
+
+	static std::string Value( const sfm::DmxAttr &a )
+	{
+		char sz[128];
+		if ( a.type == sfm::DMX_STRING )
+			return a.strings[0];
+		if ( a.type == sfm::DMX_FLOAT )
+			V_sprintf_safe( sz, "%g", a.floats[0] );
+		else if ( a.type == sfm::DMX_INT || a.type == sfm::DMX_BOOL )
+			V_sprintf_safe( sz, "%d", a.ints[0] );
+		else if ( a.type == sfm::DMX_COLOR )
+			V_sprintf_safe( sz, "{%d %d %d}", a.ints[0], a.ints[1], a.ints[2] );
+		else if ( a.type == sfm::DMX_VECTOR2 )
+			V_sprintf_safe( sz, "[%g %g]", a.floats[0], a.floats[1] );
+		else if ( a.type == sfm::DMX_VECTOR3 )
+			V_sprintf_safe( sz, "[%g %g %g]", a.floats[0], a.floats[1], a.floats[2] );
+		else if ( a.type == sfm::DMX_VECTOR4 )
+			V_sprintf_safe( sz, "[%g %g %g %g]", a.floats[0], a.floats[1], a.floats[2], a.floats[3] );
+		else
+			return "";
+		return sz;
+	}
+	static std::string Describe( const DmxElement *e )
+	{
+		std::string s = e->Str( "mtlName" );
+		for ( size_t i = 0; i < e->attrs.size(); ++i )
+		{
+			if ( e->attrs[i].name[0] == '$' )
+				s += "\n" + e->attrs[i].name + " " + Value( e->attrs[i] );
+		}
+		return s + "\n";
+	}
+	static void AddValues( const DmxElement *e, KeyValues *pKeys )
+	{
+		for ( size_t i = 0; i < e->attrs.size(); ++i )
+		{
+			const sfm::DmxAttr &a = e->attrs[i];
+			if ( a.name[0] == '$' )
+				pKeys->SetString( a.name.c_str(), Value( a ).c_str() );
+		}
+	}
+
+	std::vector<Material_t> m_Materials;
+};
 
 //-----------------------------------------------------------------------------
 // A model whose pose comes from the session. Deriving from C_BaseFlex means flex
@@ -60,6 +272,7 @@ public:
 		m_nSkin = m.skin;
 		m_nBody = m.body;
 		m_bProcedural = m.proceduralBones;
+		m_Materials.Update( m.element->Elems( "materials" ) );
 		m_Bones.SetCount( (int)m.bones.size() );
 		for ( int i = 0; i < m_Bones.Count(); ++i )
 		{
@@ -89,6 +302,7 @@ public:
 		UpdateVisibility();
 	}
 
+	virtual void OnDrawModelState( DrawModelState_t &state )		{ m_Materials.Apply( state ); }
 	virtual bool ShouldDraw()										{ return m_bVisible && GetModel() != NULL; }
 	virtual bool ShouldReceiveProjectedTextures( int flags )		{ return true; }
 	virtual ShadowType_t ShadowCastType()							{ return SHADOWS_NONE; }	// session lights cast real ones
@@ -234,6 +448,7 @@ private:
 	CUtlVector<int>		m_BoneMap;		// model bone -> session bone
 	CUtlVector<int>		m_FlexMap;		// session flex -> model flex controller
 	bool				m_bVisible, m_bProcedural, m_bMapped;
+	CSFMMaterials		m_Materials;
 };
 
 //-----------------------------------------------------------------------------
@@ -268,6 +483,12 @@ public:
 	virtual void SetTime( int nTime );
 	virtual void Play( bool bPlay );
 	virtual bool AddModel( const char *pszModel, const Vector &origin, const QAngle &angles );
+	virtual bool ModelSequences( const DmxElement *pModel, std::vector<std::string> &names );
+	virtual bool ImportSequence( DmxElement *pModel, int nSequence );
+	virtual bool ImportAnimation( DmxElement *pModel, const char *pszPath );
+	virtual bool AddOverrideMaterials( DmxElement *pModel );
+	virtual const std::vector<std::string> &Scripts();
+	virtual bool RunScript( const char *pszName );
 	virtual bool StartRender( const char *pszFolder, int nWidth, int nHeight, float flFps, int nSamples, float flShutter );
 	virtual void StopRender();
 	virtual void SetStatus( PRINTF_FORMAT_STRING const char *pszFormat, ... ) FMTFUNCTION( 2, 3 );
@@ -276,6 +497,7 @@ public:
 	virtual bool ModelBounds( const DmxElement *pModel, Vector &mins, Vector &maxs );
 
 	// CAutoGameSystemPerFrame
+	virtual bool Init();
 	virtual void LevelInitPostEntity();
 	virtual void LevelShutdownPreEntity()	{ StopRender(); Play( false ); ClearScene(); m_bLevel = false; }
 	virtual void Shutdown()					{ ClearScene(); }
@@ -299,6 +521,7 @@ private:
 	void ReportUnsupported();
 	void FinishFrame();
 	void WantFrame();
+	bool Import( DmxElement *pModel, const sfm::AnimClip &clip, const char *pszWhat );
 	bool WriteFrame( int nFrame );
 
 	Session				m_Session;
@@ -326,9 +549,11 @@ private:
 		int		width, height;
 		char	folder[MAX_PATH];
 		int		resumeTime;
+		int		windowWidth, windowHeight;	// to go back to, if the pictures are larger than the window
 		int		oldQueueMode;
 		float	oldFramerate;
 	} m_Render;
+	std::vector<std::string> m_Scripts;
 	CUtlVector<float>	m_Accum;			// linear light, summed over samples
 	CUtlVector<unsigned char> m_Pixels;
 };
@@ -524,6 +749,88 @@ void CSFMClientImpl::Play( bool bPlay )
 	}
 }
 
+// Bones as an animation of the model has them
+static void SequencePose( CStudioHdr &hdr, int nSequence, float flCycle, std::vector<Transform> &pose )
+{
+	float poseparam[ MAXSTUDIOPOSEPARAM ];
+	for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
+		poseparam[i] = 0.5f;
+	Vector pos[ MAXSTUDIOBONES ];
+	Quaternion q[ MAXSTUDIOBONES ];
+	IBoneSetup setup( &hdr, BONE_USED_BY_ANYTHING, poseparam );
+	setup.InitPose( pos, q );
+	setup.AccumulatePose( pos, q, nSequence, flCycle, 1.0f, 0.0f, NULL );
+	pose.resize( hdr.numbones() );
+	for ( int i = 0; i < hdr.numbones(); ++i )
+	{
+		pose[i].pos = sfm::Vec3( pos[i].x, pos[i].y, pos[i].z );
+		pose[i].rot = sfm::Quat( q[i].x, q[i].y, q[i].z, q[i].w );
+	}
+}
+
+// Straight from the model cache, whether or not the model is in the scene already
+class CSFMStudioModel
+{
+public:
+	explicit CSFMStudioModel( const char *pszModel ) : m_pStudio( NULL )
+	{
+		m_h = mdlcache->FindMDL( pszModel );
+		if ( m_h != MDLHANDLE_INVALID && !mdlcache->IsErrorModel( m_h ) )
+			m_pStudio = mdlcache->GetStudioHdr( m_h );
+	}
+	~CSFMStudioModel()
+	{
+		if ( m_h != MDLHANDLE_INVALID )
+			mdlcache->Release( m_h );
+	}
+	studiohdr_t *Get() const { return m_pStudio; }
+private:
+	MDLHandle_t	m_h;
+	studiohdr_t	*m_pStudio;
+};
+
+static bool GetModelInfo( const std::string &modelName, sfm::ModelInfo &info )
+{
+	CSFMStudioModel model( modelName.c_str() );
+	studiohdr_t *pStudio = model.Get();
+	if ( !pStudio )
+		return false;
+	for ( int i = 0; i < pStudio->numbones; ++i )
+	{
+		const mstudiobone_t *p = pStudio->pBone( i );
+		Transform t;
+		t.pos = sfm::Vec3( p->pos.x, p->pos.y, p->pos.z );
+		t.rot = sfm::Quat( p->quat.x, p->quat.y, p->quat.z, p->quat.w );
+		info.bones.push_back( p->pszName() );
+		info.parents.push_back( p->parent );
+		info.bind.push_back( t );
+	}
+	for ( int i = 0; i < pStudio->numlocalattachments; ++i )
+	{
+		const mstudioattachment_t *p = pStudio->pLocalAttachment( i );
+		sfm::ModelInfo::Attachment a;
+		Vector pos;
+		Quaternion q;
+		MatrixAngles( p->local, q, pos );
+		a.name = p->pszName();
+		a.bone = p->localbone;
+		a.local.pos = sfm::Vec3( pos.x, pos.y, pos.z );
+		a.local.rot = sfm::Quat( q.x, q.y, q.z, q.w );
+		info.attachments.push_back( a );
+	}
+	for ( int i = 0; i < pStudio->numbodyparts; ++i )
+	{
+		const mstudiobodyparts_t *p = pStudio->pBodypart( i );
+		sfm::ModelInfo::BodyPart b;
+		b.name = p->pszName();
+		b.base = p->base;
+		b.count = p->nummodels;
+		info.bodyParts.push_back( b );
+	}
+	info.skins = pStudio->numskinfamilies;
+	return true;
+}
+
 bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const QAngle &angles )
 {
 	int nShot = m_bOpen ? m_Session.ShotAt( m_nTime ) : -1;
@@ -537,9 +844,8 @@ bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const
 	V_FixSlashes( szModel, '/' );
 	V_SetExtension( szModel, ".mdl", sizeof( szModel ) );
 
-	// Straight from the model cache: bones and flexes have to be in the session right away
-	MDLHandle_t h = mdlcache->FindMDL( szModel );
-	studiohdr_t *pStudio = h != MDLHANDLE_INVALID && !mdlcache->IsErrorModel( h ) ? mdlcache->GetStudioHdr( h ) : NULL;
+	CSFMStudioModel model( szModel );
+	studiohdr_t *pStudio = model.Get();
 	std::vector<sfm::BoneState> bones;
 	std::vector<sfm::FlexInfo> flexes;
 	if ( pStudio )
@@ -551,6 +857,7 @@ bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const
 			b.name = p->pszName();
 			b.local.pos = sfm::Vec3( p->pos.x, p->pos.y, p->pos.z );
 			b.local.rot = sfm::Quat( p->quat.x, p->quat.y, p->quat.z, p->quat.w );
+			b.parent = p->parent;
 			bones.push_back( b );
 		}
 
@@ -558,9 +865,6 @@ bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const
 		CStudioHdr hdr( pStudio, mdlcache );
 		if ( hdr.SequencesAvailable() && hdr.GetNumSeq() > 0 )
 		{
-			float poseparam[ MAXSTUDIOPOSEPARAM ];
-			for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
-				poseparam[i] = 0.5f;
 			int nSequence = 0;
 			static const char *names[] = { "stand_melee", "ref", "idle", "stand_primary" };
 			for ( int n = 0; n < ARRAYSIZE( names ); ++n )
@@ -577,16 +881,10 @@ bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const
 					break;
 				}
 			}
-			Vector pos[ MAXSTUDIOBONES ];
-			Quaternion q[ MAXSTUDIOBONES ];
-			IBoneSetup setup( &hdr, BONE_USED_BY_ANYTHING, poseparam );
-			setup.InitPose( pos, q );
-			setup.AccumulatePose( pos, q, nSequence, 0.0f, 1.0f, 0.0f, NULL );
-			for ( int i = 0; i < (int)bones.size(); ++i )
-			{
-				bones[i].local.pos = sfm::Vec3( pos[i].x, pos[i].y, pos[i].z );
-				bones[i].local.rot = sfm::Quat( q[i].x, q[i].y, q[i].z, q[i].w );
-			}
+			std::vector<Transform> pose;
+			SequencePose( hdr, nSequence, 0.0f, pose );
+			for ( size_t i = 0; i < bones.size() && i < pose.size(); ++i )
+				bones[i].local = pose[i];
 		}
 		for ( int i = 0; i < hdr.numflexcontrollers(); ++i )
 		{
@@ -598,8 +896,6 @@ bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const
 			flexes.push_back( f );
 		}
 	}
-	if ( h != MDLHANDLE_INVALID )
-		mdlcache->Release( h );
 	if ( bones.empty() )
 	{
 		SetStatus( "Can't load %s", szModel );
@@ -655,22 +951,7 @@ bool CSFMClientImpl::ControlWorld( const sfm::Control &c, Transform &parent, Tra
 	if ( !pTransform || !pSet || !pSet->target )
 		return false;
 
-	if ( pSet->target->Elem( "transform" ) == pTransform )
-	{
-		if ( !m_Session.WorldTransform( pSet->target, world ) )
-			return false;
-		parent = sfm::Concat( world, sfm::Inverse( m_Session.ControlTransform( c ) ) );
-		return true;
-	}
-	const sfm::ModelState *pState = NULL;
-	C_SFMPuppet *pPuppet = FindPuppet( pSet->target, &pState );
-	const std::vector<DmxElement *> &bones = pSet->target->Elems( "bones" );
-	for ( size_t i = 0; pPuppet && i < bones.size(); ++i )
-	{
-		if ( bones[i] && ( bones[i] == pTransform || bones[i]->Elem( "transform" ) == pTransform ) )
-			return pPuppet->BoneWorld( *pState, pPuppet->StudioBone( (int)i ), parent, world );
-	}
-	return false;
+	return m_Session.WorldTransform( pTransform, world ) && m_Session.ParentTransform( pTransform, parent );
 }
 
 bool CSFMClientImpl::ModelBones( const DmxElement *pModel, std::vector<Bone_t> &bones )
@@ -703,6 +984,234 @@ bool CSFMClientImpl::ModelBounds( const DmxElement *pModel, Vector &mins, Vector
 		return false;
 	pPuppet->GetRenderBoundsWorldspace( mins, maxs );
 	return true;
+}
+
+//-----------------------------------------------------------------------------
+// Animation and materials from outside, and scripts
+//-----------------------------------------------------------------------------
+bool CSFMClientImpl::ModelSequences( const DmxElement *pModel, std::vector<std::string> &names )
+{
+	names.clear();
+	CSFMStudioModel model( pModel->Str( "modelName" ).c_str() );
+	if ( !model.Get() )
+		return false;
+	CStudioHdr hdr( model.Get(), mdlcache );
+	for ( int i = 0; hdr.SequencesAvailable() && i < hdr.GetNumSeq(); ++i )
+	{
+		// Differences to another animation make no sense on their own
+		const mstudioseqdesc_t &seq = hdr.pSeqdesc( i );
+		names.push_back( seq.flags & STUDIO_DELTA ? "" : seq.pszLabel() );
+	}
+	return true;
+}
+
+bool CSFMClientImpl::Import( DmxElement *pModel, const sfm::AnimClip &clip, const char *pszWhat )
+{
+	int nShot = m_Session.ShotAt( m_nTime );
+	int nBones = nShot >= 0 ? m_Session.ImportAnimation( nShot, pModel, m_nTime, clip ) : 0;
+	if ( !nBones )
+	{
+		SetStatus( "%s: none of its bones are in this model", pszWhat );
+		return false;
+	}
+	Changed();
+	const sfm::Shot &s = m_Session.Shots()[ nShot ];
+	bool bCut = m_nTime + clip.Duration() > s.start + s.duration;
+	SetStatus( "Imported %s: %.2f seconds on %d of %d bones%s", pszWhat, sfm::TimeToSeconds( clip.Duration() ), nBones,
+		(int)pModel->Elems( "bones" ).size(), bCut ? ", cut off at the end of the shot" : "" );
+	return true;
+}
+
+bool CSFMClientImpl::ImportSequence( DmxElement *pModel, int nSequence )
+{
+	CSFMStudioModel model( pModel->Str( "modelName" ).c_str() );
+	if ( !model.Get() )
+		return false;
+	CStudioHdr hdr( model.Get(), mdlcache );
+	if ( nSequence < 0 || nSequence >= hdr.GetNumSeq() )
+		return false;
+	float poseparam[ MAXSTUDIOPOSEPARAM ];
+	for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
+		poseparam[i] = 0.5f;
+	float flLength = Studio_Duration( &hdr, nSequence, poseparam );
+	int nFrames = clamp( (int)ceilf( flLength * SFMEd()->fps ), 0, 100000 );
+
+	sfm::AnimClip clip;
+	for ( int i = 0; i < hdr.numbones(); ++i )
+		clip.bones.push_back( hdr.pBone( i )->pszName() );
+	for ( int i = 0; i <= nFrames; ++i )
+	{
+		float flCycle = nFrames ? (float)i / nFrames : 0.0f;
+		clip.times.push_back( sfm::SecondsToTime( flCycle * flLength ) );
+		clip.poses.push_back( std::vector<Transform>() );
+		SequencePose( hdr, nSequence, MIN( flCycle, 0.99999f ), clip.poses.back() );
+	}
+	return Import( pModel, clip, hdr.pSeqdesc( nSequence ).pszLabel() );
+}
+
+bool CSFMClientImpl::ImportAnimation( DmxElement *pModel, const char *pszPath )
+{
+	CUtlBuffer buf;
+	if ( !g_pFullFileSystem->ReadFile( pszPath, NULL, buf ) )
+	{
+		SetStatus( "Can't read %s", pszPath );
+		return false;
+	}
+	sfm::AnimClip clip;
+	std::string error;
+	const char *pszExt = V_GetFileExtension( pszPath );
+	bool bOk = pszExt && !V_stricmp( pszExt, "smd" ) ? clip.LoadSmd( (const char *)buf.Base(), buf.TellPut(), 30.0f, error )
+		: clip.LoadDmx( buf.Base(), buf.TellPut(), error );
+	if ( !bOk )
+	{
+		SetStatus( "%s: %s", V_UnqualifiedFileName( pszPath ), error.c_str() );
+		return false;
+	}
+	return Import( pModel, clip, V_UnqualifiedFileName( pszPath ) );
+}
+
+bool CSFMClientImpl::AddOverrideMaterials( DmxElement *pModel )
+{
+	CSFMStudioModel model( pModel->Str( "modelName" ).c_str() );
+	int nShot = m_Session.ShotAt( m_nTime );
+	std::vector<std::string> names;
+	for ( int i = 0; model.Get() && i < model.Get()->numtextures; ++i )
+		names.push_back( ModelMaterial( model.Get(), i ) );
+	if ( nShot < 0 || !m_Session.AddOverrideMaterials( nShot, pModel, names ) )
+	{
+		SetStatus( "%s has override materials already", pModel->name.c_str() );
+		return false;
+	}
+	Changed();
+	SetStatus( "Added %d override materials to %s. Right-click one in the element viewer to add values such as $color2", (int)names.size(), pModel->name.c_str() );
+	return true;
+}
+
+// Where the original Source Filmmaker is, "" if it isn't installed
+static std::string FindSFM()
+{
+	std::vector<std::string> candidates;
+	char sz[MAX_PATH] = "";
+	if ( steamapicontext && steamapicontext->SteamApps() && steamapicontext->SteamApps()->GetAppInstallDir( 1840, sz, sizeof( sz ) ) )
+		candidates.push_back( sz );
+
+	// Next to TF2 or anything else that comes out of a Steam library
+	std::vector<char> paths( 64 * 1024 );
+	g_pFullFileSystem->GetSearchPath( "GAME", false, paths.data(), (int)paths.size() );
+	CUtlStringList list;
+	V_SplitString( paths.data(), ";", list );
+	FOR_EACH_VEC( list, i )
+	{
+		V_strcpy_safe( sz, list[i] );
+		V_FixSlashes( sz, '/' );
+		const char *pszCommon = V_stristr( sz, "/steamapps/common/" );
+		if ( pszCommon )
+			candidates.push_back( std::string( sz, pszCommon - sz ) + "/steamapps/common/SourceFilmmaker" );
+	}
+	for ( size_t i = 0; i < candidates.size(); ++i )
+	{
+		V_strcpy_safe( sz, candidates[i].c_str() );
+		V_FixSlashes( sz, '/' );
+		V_StripTrailingSlash( sz );
+		if ( g_pFullFileSystem->IsDirectory( ( std::string( sz ) + "/game/usermod" ).c_str() ) )
+			return sz;
+	}
+	return "";
+}
+
+bool CSFMClientImpl::Init()
+{
+	m_Session.SetModelInfoSource( GetModelInfo );
+	static const char *folder = "scripts/sfm/animset";
+	g_pFullFileSystem->AddSearchPath( ( std::string( engine->GetGameDirectory() ) + "/" + folder ).c_str(), "SFMSCRIPTS", PATH_ADD_TO_TAIL );
+	std::string sfm = sfm_mountsfm.GetBool() ? FindSFM() : "";
+	if ( !sfm.empty() )
+	{
+		// Behind everything else, so nothing of TF2 is replaced
+		static const char *mods[] = { "usermod", "workshop", "platform" };
+		for ( int i = 0; i < ARRAYSIZE( mods ); ++i )
+		{
+			std::string dir = sfm + "/game/" + mods[i];
+			if ( i < 2 )
+				g_pFullFileSystem->AddSearchPath( dir.c_str(), "GAME", PATH_ADD_TO_TAIL );
+			g_pFullFileSystem->AddSearchPath( ( dir + "/" + folder ).c_str(), "SFMSCRIPTS", PATH_ADD_TO_TAIL );
+		}
+		Msg( "SFM: using the content of %s\n", sfm.c_str() );
+	}
+	return true;
+}
+
+const std::vector<std::string> &CSFMClientImpl::Scripts()
+{
+	m_Scripts.clear();
+	FileFindHandle_t h;
+	for ( const char *p = g_pFullFileSystem->FindFirstEx( "*.py", "SFMSCRIPTS", &h ); p; p = g_pFullFileSystem->FindNext( h ) )
+	{
+		if ( std::find( m_Scripts.begin(), m_Scripts.end(), p ) == m_Scripts.end() )
+			m_Scripts.push_back( p );
+	}
+	g_pFullFileSystem->FindClose( h );
+	struct Less { static bool Compare( const std::string &a, const std::string &b ) { return V_stricmp( a.c_str(), b.c_str() ) < 0; } };
+	std::sort( m_Scripts.begin(), m_Scripts.end(), Less::Compare );
+	return m_Scripts;
+}
+
+static std::string s_ScriptOutput;
+static void PrintScript( void *, const char *psz, size_t n ) { s_ScriptOutput.append( psz, n ); }
+
+bool CSFMClientImpl::RunScript( const char *pszName )
+{
+	int nShot = m_bOpen ? m_Session.ShotAt( m_nTime ) : -1;
+	const sfm::AnimSet *pSet = SFMEd()->SelectedSet();
+	if ( nShot < 0 || !pSet )
+	{
+		SetStatus( "Select what the script should work on first" );
+		return false;
+	}
+	CUtlBuffer buf;
+	if ( !g_pFullFileSystem->ReadFile( pszName, "SFMSCRIPTS", buf ) )
+	{
+		SetStatus( "Can't read %s", pszName );
+		return false;
+	}
+
+	// The objects behind the selected controls, in SFM's order
+	std::vector<DmxElement *> selected, dags = m_Session.AnimSetDags( nShot, pSet->element );
+	const std::vector<sfm::Control> controls = SFMEd()->Controls();
+	for ( size_t i = 0; i < controls.size() && controls.size() < 20; ++i )
+	{
+		for ( size_t d = 0; d < dags.size(); ++d )
+		{
+			if ( m_Session.TransformControlOf( pSet->element, dags[d] ) == controls[i].element )
+				selected.push_back( dags[d] );
+		}
+	}
+	DmxElement *pElement = pSet->element;
+	s_ScriptOutput.clear();
+	m_Session.SetBakeRate( SFMEd()->fps );
+	bool bOk = m_Session.RunScript( nShot, m_nTime, pElement, selected, pszName, std::string( (const char *)buf.Base(), buf.TellPut() ), PrintScript, NULL );
+
+	// In pieces: the console cuts long texts off
+	for ( size_t i = 0; i < s_ScriptOutput.size(); i += 1000 )
+	{
+		if ( bOk )
+			Msg( "%s", s_ScriptOutput.substr( i, 1000 ).c_str() );
+		else
+			Warning( "%s", s_ScriptOutput.substr( i, 1000 ).c_str() );
+	}
+	Changed();
+	if ( bOk )
+		SetStatus( "%s is done", pszName );
+	else
+	{
+		// The last line says what went wrong
+		std::string line = s_ScriptOutput;
+		while ( !line.empty() && line[ line.size() - 1 ] == '\n' )
+			line.resize( line.size() - 1 );
+		size_t n = line.rfind( '\n' );
+		SetStatus( "%s stopped, nothing was changed: %s", pszName, n == std::string::npos ? line.c_str() : line.c_str() + n + 1 );
+	}
+	return bOk;
 }
 
 //-----------------------------------------------------------------------------
@@ -961,6 +1470,25 @@ int CSFMClientImpl::GetViews( SFMView_t *pViews )
 		pViews[0].x = pViews[0].y = 0;
 		pViews[0].w = m_Render.width;
 		pViews[0].h = m_Render.height;
+		int sw, sh;
+		engine->GetScreenSize( sw, sh );
+		if ( sw < m_Render.width || sh < m_Render.height )
+			return 0;		// the window hasn't grown yet
+
+		// Depth of field: every sample looks from another point of the lens at the same picture in focus
+		float flAperture = m_Session.Camera().valid ? m_Session.Camera().aperture : 0.0f;
+		float flFocus = MAX( m_Session.Camera().focalDistance, 1.0f );
+		if ( m_Render.samples > 1 && flAperture > 0.0f && m_Render.warmup == 0 )
+		{
+			float r = flAperture * sqrtf( fmodf( ( m_Render.sample + 0.5f ) * 0.6180339887f, 1.0f ) ), a = m_Render.sample * 2.3999632f;
+			float dx = r * cosf( a ), dy = r * sinf( a );
+			Vector right, up;
+			AngleVectors( pViews[0].angles, NULL, &right, &up );
+			pViews[0].origin += right * dx + up * dy;
+			float w = 2.0f * flFocus * tanf( DEG2RAD( pViews[0].fov ) * 0.5f );
+			pViews[0].shiftX = -dx / w;
+			pViews[0].shiftY = -dy / ( w * m_Render.height / m_Render.width );
+		}
 		return 1;
 	}
 	int n = 0;
@@ -986,12 +1514,22 @@ bool CSFMClientImpl::StartRender( const char *pszFolder, int nWidth, int nHeight
 	}
 	int sw, sh;
 	engine->GetScreenSize( sw, sh );
-	if ( nWidth < 16 || nHeight < 16 || nWidth > sw || nHeight > sh )
+	if ( nWidth < 16 || nHeight < 16 || nWidth > 16384 || nHeight > 16384 )
 	{
-		SetStatus( "Pictures can't be larger than the window (%d x %d)", sw, sh );
+		SetStatus( "Pictures can have 16 to 16384 pixels each way" );
 		return false;
 	}
 	Play( false );
+	m_Render.windowWidth = m_Render.windowHeight = 0;
+	if ( nWidth > sw || nHeight > sh )
+	{
+		// What is drawn into has the size of the window, so that has to grow for a while
+		m_Render.windowWidth = sw;
+		m_Render.windowHeight = sh;
+		char szCommand[64];
+		V_sprintf_safe( szCommand, "mat_setvideomode %d %d 1\n", MAX( nWidth, sw ), MAX( nHeight, sh ) );
+		engine->ClientCmd_Unrestricted( szCommand );
+	}
 	m_Render.fps = clamp( flFps, 1.0f, 1000.0f );
 	m_Render.samples = clamp( nSamples, 1, 1024 );
 	m_Render.shutter = clamp( flShutter, 0.0f, 1.0f );
@@ -1028,6 +1566,12 @@ void CSFMClientImpl::StopRender()
 	ConVarRef queue( "mat_queue_mode" ), framerate( "host_framerate" );
 	queue.SetValue( m_Render.oldQueueMode );
 	framerate.SetValue( m_Render.oldFramerate );
+	if ( m_Render.windowWidth )
+	{
+		char szCommand[64];
+		V_sprintf_safe( szCommand, "mat_setvideomode %d %d 1\n", m_Render.windowWidth, m_Render.windowHeight );
+		engine->ClientCmd_Unrestricted( szCommand );
+	}
 	m_Accum.Purge();
 	m_Pixels.Purge();
 	SetTime( m_Render.resumeTime );
@@ -1165,12 +1709,12 @@ bool CSFMClientImpl::WriteFrame( int nFrame )
 int  SFM_GetViews( SFMView_t *pViews )						{ return s_SFM.GetViews( pViews ); }
 void SFM_OnViewRendered( const CViewSetup &view )			{ s_SFM.OnViewRendered( view ); }
 
-static int s_nCurrentView;
-bool SFM_ViewSetsExposure() { return s_nCurrentView == 0; }
+static float s_flBloomScale = 0.28f;
+float SFM_BloomScale() { return s_flBloomScale; }
 
 void SFM_ApplyView( const SFMView_t &from, CViewSetup &to, int nView )
 {
-	s_nCurrentView = nView;
+	s_flBloomScale = from.bloom;
 	to.x = to.m_nUnscaledX = from.x;
 	to.y = to.m_nUnscaledY = from.y;
 	to.width = to.m_nUnscaledWidth = from.w;
@@ -1179,6 +1723,14 @@ void SFM_ApplyView( const SFMView_t &from, CViewSetup &to, int nView )
 	to.angles = from.angles;
 	to.fov = to.fovViewmodel = from.fov;
 	to.m_flAspectRatio = (float)from.w / from.h;
+	if ( from.shiftX != 0.0f || from.shiftY != 0.0f )
+	{
+		to.m_bOffCenter = true;
+		to.m_flOffCenterLeft = from.shiftX;
+		to.m_flOffCenterRight = 1.0f + from.shiftX;
+		to.m_flOffCenterBottom = from.shiftY;
+		to.m_flOffCenterTop = 1.0f + from.shiftY;
+	}
 }
 
 int SFM_ShadowDepthTextureCount( int nDefault )

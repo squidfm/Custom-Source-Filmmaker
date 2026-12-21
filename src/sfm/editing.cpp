@@ -175,6 +175,52 @@ bool Session::KeyFloat( int nShot, DmxElement *pTarget, const char *pszAttr, int
 	return SetKey( nShot, pTarget, pszAttr, DMX_FLOAT, nTime, &fl );
 }
 
+static const Control *FindControl( const ControlGroup &g, const char *pszName )
+{
+	for ( size_t i = 0; i < g.controls.size(); ++i )
+	{
+		if ( g.controls[i].name == pszName )
+			return &g.controls[i];
+	}
+	for ( size_t i = 0; i < g.children.size(); ++i )
+	{
+		const Control *c = FindControl( g.children[i], pszName );
+		if ( c )
+			return c;
+	}
+	return NULL;
+}
+
+// The slider that drives an attribute through an expression, and what its ends stand for
+bool Session::FindSlider( int nShot, const DmxElement *pTarget, const char *pszName, Control &c, float &flLow, float &flHigh ) const
+{
+	std::vector<AnimSet> sets = AnimSets( nShot );
+	for ( size_t i = 0; i < sets.size(); ++i )
+	{
+		const Control *f = sets[i].target == pTarget ? FindControl( sets[i].root, pszName ) : NULL;
+		DmxElement *ch = f ? ControlChannel( nShot, *f, 0 ) : NULL;
+		DmxElement *expr = ch ? ch->Elem( "toElement" ) : NULL;
+		if ( !IsType( expr, "DmeExpressionOperator" ) || expr->Float( "hi" ) == expr->Float( "lo" ) )
+			continue;
+		c = *f;
+		flLow = expr->Float( "lo" );
+		flHigh = expr->Float( "hi" );
+		return true;
+	}
+	return false;
+}
+
+// Keys a slider given in the units of what it drives
+bool Session::SetSliderUnits( int nShot, const DmxElement *pTarget, const char *pszName, int nTime, float fl )
+{
+	Control c;
+	float flLow, flHigh;
+	if ( !FindSlider( nShot, pTarget, pszName, c, flLow, flHigh ) )
+		return false;
+	float f = ( fl - flLow ) / ( flHigh - flLow );
+	return KeyControl( nShot, c, nTime, &f );
+}
+
 bool Session::KeyCamera( int nShot, int nTime, const Transform &t, float flFov )
 {
 	if ( nShot < 0 || nShot >= (int)m_shots.size() )
@@ -186,24 +232,7 @@ bool Session::KeyCamera( int nShot, int nTime, const Transform &t, float flFov )
 	bool bOk = KeyTransform( nShot, cam->Elem( "transform" ), nTime, t );
 
 	// The field of view normally sits behind a 0..1 slider
-	bool bSlider = false;
-	std::vector<AnimSet> sets = AnimSets( nShot );
-	for ( size_t i = 0; i < sets.size() && !bSlider; ++i )
-	{
-		if ( sets[i].target != cam )
-			continue;
-		for ( size_t k = 0; k < sets[i].root.controls.size() && !bSlider; ++k )
-		{
-			const Control &c = sets[i].root.controls[k];
-			DmxElement *ch = c.name == "fieldOfView" ? ControlChannel( nShot, c, 0 ) : NULL;
-			DmxElement *expr = ch ? ch->Elem( "toElement" ) : NULL;
-			if ( !IsType( expr, "DmeExpressionOperator" ) || expr->Float( "hi" ) == expr->Float( "lo" ) )
-				continue;
-			float fl = ( flFov - expr->Float( "lo" ) ) / ( expr->Float( "hi" ) - expr->Float( "lo" ) );
-			bSlider = true;
-			bOk = KeyControl( nShot, c, nTime, &fl ) && bOk;
-		}
-	}
+	bool bSlider = SetSliderUnits( nShot, cam, "fieldOfView", nTime, flFov );
 	if ( !bSlider )
 		bOk = KeyFloat( nShot, cam, "fieldOfView", nTime, flFov ) && bOk;
 	EndUndo();

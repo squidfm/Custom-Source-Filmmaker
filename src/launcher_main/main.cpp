@@ -482,10 +482,15 @@ static bool StartWithDefaults()
 		return false;
 	sDir.resize( nSlash );
 
+	// An ordinary window that fills most of the desktop, without covering the task bar
+	RECT area = { 0, 0, 1280, 800 };
+	SystemParametersInfoW( SPI_GETWORKAREA, 0, &area, 0 );
+	int nWidth = ( ( area.right - area.left ) * 9 / 10 ) & ~7, nHeight = ( ( area.bottom - area.top ) * 9 / 10 ) & ~7;
+
 	int nArgs = 0;
 	LPWSTR *pArgs = CommandLineToArgvW( pszCmdLine, &nArgs );
-	std::wstring sCmd = L"\"" + std::wstring( szExe ) + L"\" -game \"" + sDir + L"\\mod_sfm\" -insecure -novid -nostartupsound -windowed -noborder -dxlevel 95"
-		L" -w " + std::to_wstring( GetSystemMetrics( SM_CXSCREEN ) ) + L" -h " + std::to_wstring( GetSystemMetrics( SM_CYSCREEN ) ) + L" +sv_cheats 1 +exec sfm";
+	std::wstring sCmd = L"\"" + std::wstring( szExe ) + L"\" -game \"" + sDir + L"\\mod_sfm\" -insecure -novid -nostartupsound -windowed -dxlevel 95"
+		L" -w " + std::to_wstring( nWidth ) + L" -h " + std::to_wstring( nHeight ) + L" +sv_cheats 1 +exec sfm";
 	for ( int i = 1; pArgs && i < nArgs; ++i )
 		sCmd += L" \"" + std::wstring( pArgs[i] ) + L"\"";
 	LocalFree( pArgs );

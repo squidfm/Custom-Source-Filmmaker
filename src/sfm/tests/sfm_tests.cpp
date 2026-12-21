@@ -13,6 +13,7 @@
 #include "../session.h"
 #include "../vpk.h"
 
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -422,7 +423,8 @@ static void TestExpressions()
 	CHECK( Near( Expr( "1 / 0" ), 0 ) );
 	CHECK( Near( Expr( "cos( dtor( 60 ) )" ), 0.5f ) );
 	CHECK( Near( Expr( "min(max(1,2),n)" ), 2 ) );
-	const char *bad[] = { "", "1 +", "nosuchvar", "nosuchfunc(1)", "lerp(1,2)", "(1", "1 2", "1 ? 2", ")" };
+	CHECK( Near( Expr( "(1)+(2)+" ), 3 ) );		// SFM doesn't mind
+	const char *bad[] = { "", "1 *", "nosuchvar", "nosuchfunc(1)", "lerp(1,2)", "(1", "1 2", "1 ? 2", ")" };
 	for ( size_t i = 0; i < sizeof( bad ) / sizeof( bad[0] ); ++i )
 	{
 		bool ok = true;
@@ -789,6 +791,348 @@ static void TestVpk()
 	}
 }
 
+//-----------------------------------------------------------------------------
+// Rigs, scripts, imports
+//-----------------------------------------------------------------------------
+static bool ArmInfo( const std::string &, ModelInfo &info )
+{
+	static const char *names[] = { "bip_pelvis", "bip_upperArm_L", "bip_lowerArm_L", "bip_hand_L", "prop" };
+	static const int parents[] = { -1, 0, 1, 2, -1 };
+	static const Vec3 pos[] = { Vec3( 0, 0, 40 ), Vec3( 0, 5, 10 ), Vec3( 10, 0, 1 ), Vec3( 9, 0, 0 ), Vec3( 50, 0, 0 ) };
+	for ( int i = 0; i < 5; ++i )
+	{
+		info.bones.push_back( names[i] );
+		info.parents.push_back( parents[i] );
+		Transform t = MakeTransform( pos[i].x, pos[i].y, pos[i].z, i * 20.0f );
+		info.bind.push_back( t );
+	}
+	ModelInfo::Attachment a;
+	a.name = "muzzle";
+	a.bone = 3;
+	a.local = MakeTransform( 0, 0, 5, 0 );
+	info.attachments.push_back( a );
+	return true;
+}
+
+static DmxElement *AddArm( Session &s )
+{
+	s.SetModelInfoSource( ArmInfo );
+	s.CreateNew( "rigs", "map", SecondsToTime( 4 ) );
+	ModelInfo info;
+	ArmInfo( "", info );
+	std::vector<BoneState> bones( info.bones.size() );
+	AnimClip clip;
+	clip.bones = info.bones;
+	for ( size_t i = 0; i < bones.size(); ++i )
+	{
+		bones[i].name = info.bones[i];
+		bones[i].local = info.bind[i];
+		bones[i].parent = info.parents[i];
+	}
+	DmxElement *m = s.AddModel( 0, "models/arm.mdl", bones );
+	for ( int k = 0; k < 5; ++k )
+	{
+		clip.times.push_back( SecondsToTime( k ) );
+		clip.poses.push_back( info.bind );
+		clip.poses.back()[0] = MakeTransform( k * 10.0f, 0, 40, k * 30.0f );
+		clip.poses.back()[1] = MakeTransform( 0, 5, 10, 20 + k * 5.0f );
+	}
+	CHECK( s.ImportAnimation( 0, m, 0, clip ) == 5 );
+	return m;
+}
+
+static Vec3 Where( Session &s, DmxElement *pSet, const char *pszName )
+{
+	Transform t;
+	CHECK( s.WorldTransform( s.FindDag( 0, pSet, pszName ), t ) );
+	return t.pos;
+}
+
+static float Distance( const Vec3 &a, const Vec3 &b )
+{
+	return sqrtf( ( a.x - b.x ) * ( a.x - b.x ) + ( a.y - b.y ) * ( a.y - b.y ) + ( a.z - b.z ) * ( a.z - b.z ) );
+}
+
+static std::string s_Printed;
+static void Collect( void *, const char *psz, size_t n ) { s_Printed.append( psz, n ); }
+
+static bool Script( Session &s, DmxElement *pSet, const char *pszSource, double flTime = 1.0 )
+{
+	s_Printed.clear();
+	return s.RunScript( 0, SecondsToTime( flTime ), pSet, std::vector<DmxElement *>(), "test.py", pszSource, Collect, NULL );
+}
+
+static const char s_ArmRig[] =
+	"def Build():\n"
+	"\trig = sfm.BeginRig( 'arm_rig' )\n"
+	"        if rig == None: return\n"		// eight spaces and a tab are the same in Python 2
+	"\tsfm.SetOperationMode( 'Pass' ); sfm.SelectAll(); sfm.SetReferencePose()\n"
+	"\tpelvis, upper, lower, hand = [ sfmUtils.FindFirstDag( [ n ], True ) for n in ( 'bip_pelvis', 'bip_upperArm_L', 'bip_lowerArm_L', 'bip_hand_L' ) ]\n"
+	"\troot = sfmUtils.CreateConstrainedHandle( 'rig_root', pelvis, bCreateControls=False )\n"
+	"\thandle = sfmUtils.CreateConstrainedHandle( 'rig_hand', hand, bCreateControls=False )\n"
+	"\telbow = sfmUtils.CreateOffsetHandle( 'rig_elbow', lower, vs.Vector( 0, 0, 20 ), bCreateControls=False )\n"
+	"\tsfm.ClearSelection(); sfmUtils.SelectDagList( [ root, handle, elbow ] )\n"
+	"\tsfm.GenerateSamples(); sfm.RemoveConstraints()\n"
+	"\tsfmUtils.ParentMaintainWorld( elbow, root )\n"
+	"\tsfmUtils.CreatePointOrientConstraint( root, pelvis )\n"
+	"\tsfmUtils.BuildArmLeg( elbow, handle, upper, hand, True )\n"
+	"\tgroup = animSet.GetRootControlGroup().CreateControlGroup( 'RigArm' )\n"
+	"\tsfmUtils.AddDagControlsToGroup( group, root, handle, elbow )\n"
+	"\trig.HideControlGroup( animSet.GetRootControlGroup().FindChildByName( 'Arms', False ) )\n"
+	"\tsfm.EndRig()\n"
+	"animSet = sfm.GetCurrentAnimationSet()\n"
+	"Build();\n";
+
+static void TestRig()
+{
+	Session s;
+	DmxElement *m = AddArm( s );
+	DmxElement *set = s.AnimSets( 0 ).back().element;
+	const float times[] = { 0, 0.5f, 1.5f, 3.0f, 3.9f };
+	Vec3 hand[5], pelvis[5];
+	for ( int i = 0; i < 5; ++i )
+	{
+		s.Evaluate( SecondsToTime( times[i] ) );
+		hand[i] = Where( s, set, "bip_hand_L" );
+		pelvis[i] = Where( s, set, "bip_pelvis" );
+	}
+	std::string before = Bytes( s );
+	CHECK( Script( s, set, s_ArmRig ) );
+	if ( !s_Printed.empty() )
+		printf( "%s", s_Printed.c_str() );
+	CHECK( s.RigOf( 0, set ) && s.Unsupported().empty() );
+	CHECK( !Script( s, set, "raise 'no'" ) && s.RigOf( 0, set ) );		// a failed script doesn't take the rig with it
+
+	// The model moves as it did, now driven by the handles
+	for ( int i = 0; i < 5; ++i )
+	{
+		s.Evaluate( SecondsToTime( times[i] ) );
+		CHECK( Distance( Where( s, set, "bip_hand_L" ), hand[i] ) < 0.3f );
+		CHECK( Distance( Where( s, set, "bip_pelvis" ), pelvis[i] ) < 0.05f );
+		CHECK( Distance( Where( s, set, "rig_hand" ), hand[i] ) < 0.05f );
+	}
+	Control c;
+	std::vector<AnimSet> sets = s.AnimSets( 0 );
+	bool bHidden = false;
+	for ( size_t i = 0; i < sets.back().root.children.size(); ++i )
+		bHidden = bHidden || ( sets.back().root.children[i].name == "Arms" && !sets.back().root.children[i].visible );
+	CHECK( bHidden );
+
+	// Pulling the handle moves the hand; the arm keeps its length
+	CHECK( FindIn( sets.back().root, "rig_hand", c ) );
+	s.Evaluate( SecondsToTime( 1.5 ) );
+	Vec3 shoulder = Where( s, set, "bip_upperArm_L" );
+	Transform to = MakeTransform( hand[2].x + ( shoulder.x - hand[2].x ) * 0.3f, hand[2].y + ( shoulder.y - hand[2].y ) * 0.3f, hand[2].z + ( shoulder.z - hand[2].z ) * 0.3f + 2, 0 );
+	CHECK( s.KeyControl( 0, c, SecondsToTime( 1.5 ), to ) );
+	s.Evaluate( SecondsToTime( 1.5 ) );
+	CHECK( Distance( Where( s, set, "bip_hand_L" ), to.pos ) < 0.02f );
+	float flUpper = Distance( Where( s, set, "bip_upperArm_L" ), Where( s, set, "bip_lowerArm_L" ) );
+	CHECK( Near( flUpper, sqrtf( 101.0f ), 0.01f ) );
+	// Out of reach: stretched straight towards it
+	CHECK( s.KeyControl( 0, c, SecondsToTime( 1.5 ), MakeTransform( 500, 0, 0, 0 ) ) );
+	s.Evaluate( SecondsToTime( 1.5 ) );
+	CHECK( Near( Distance( Where( s, set, "bip_upperArm_L" ), Where( s, set, "bip_hand_L" ) ), sqrtf( 101.0f ) + 9.0f, 0.05f ) );
+	s.Undo();
+	s.Undo();
+
+	// What the engine gets to see agrees with it
+	s.Evaluate( SecondsToTime( 1.5 ) );
+	Transform w = s.Models()[0].world;
+	for ( int i = 0; i < 4; ++i )
+		w = Concat( w, s.Models()[0].bones[i].local );
+	CHECK( Distance( w.pos, Where( s, set, "bip_hand_L" ) ) < 0.01f );
+
+	// Detached, the movement stays
+	CHECK( s.RemoveRig( 0, set ) && !s.RigOf( 0, set ) );
+	CHECK( set->Elems( "operators" ).empty() );
+	for ( int i = 0; i < 5; ++i )
+	{
+		s.Evaluate( SecondsToTime( times[i] ) );
+		CHECK( Distance( Where( s, set, "bip_hand_L" ), hand[i] ) < 0.3f );
+	}
+	CHECK( !FindIn( s.AnimSets( 0 ).back().root, "rig_hand", c ) && FindIn( s.AnimSets( 0 ).back().root, "bip_hand_L", c ) );
+	s.Undo();
+	CHECK( s.RigOf( 0, set ) != NULL );
+
+	// and it all survives a file
+	std::string file = Bytes( s );
+	Session r;
+	r.SetModelInfoSource( ArmInfo );
+	CHECK( r.doc.Load( file.data(), file.size() ) && r.Attach() );
+	r.Evaluate( SecondsToTime( 0.5 ) );
+	CHECK( Distance( Where( r, r.AnimSets( 0 ).back().element, "bip_hand_L" ), hand[1] ) < 0.3f );
+
+	while ( s.Undo() ) {}
+	(void)m;
+}
+
+static void TestScripts()
+{
+	Session s;
+	AddArm( s );
+	DmxElement *set = s.AnimSets( 0 ).back().element;
+	s.ClearUndo();
+	std::string before = Bytes( s );
+
+	CHECK( Script( s, set,
+		"import random, os, types\n"
+		"from random import *\n"
+		"print 'a', 1,\n"
+		"print \"b %s\" % ( 2, ); print\n"
+		"d = { 'x': 1 }\n"
+		"if d.has_key( 'x' ) and 1 <> 2: print d.keys()[0], len( d.items() + d.items() )\n"
+		"try:\n"
+		"\traise 'old style'\n"
+		"except Exception, e: print 'caught', e\n"
+		"for i in xrange( 2 ):\n"
+		"    print >>None, i, # comment, with 'quotes'\n"
+		"print u'\xc3\xa4' + r'\\n', 10L, type( 'x' ) == types.StringType\n"
+		"print( 'done' ) ; x = lambda a, b=2: a\n"
+		"print x( 3 ), '%.2f' % sfm.GetPosition( 'bip_pelvis' )[2]" ) );
+	CHECK( s_Printed == "a 1 b 2\n\nx 2\ncaught old style\n0 1 ??\\n 10 True\ndone\n3 40.00\n" );
+	if ( s_Printed.empty() || s_nFailed )
+		printf( "%s", s_Printed.c_str() );
+	CHECK( Bytes( s ) == before && !s.Undo() );
+
+	// Names of the script can't break the modules
+	CHECK( Script( s, set, "class Element: pass\nclass Vector: pass\ndef FindDag( x ): return 5\nprint sfm.FindDag( 'bip_hand_L' ).GetName(), vs.Vector( 1, 2, 3 ) * 2" ) );
+	CHECK( s_Printed == "bip_hand_L (2, 4, 6)\n" );
+
+	// Errors say where, and leave nothing behind
+	CHECK( !Script( s, set, "sfm.CreateRigHandle( 'h' )\nx = 1\nsfm.FindDag( 'bip_hand_L' ).nothing()" ) );
+	CHECK( s_Printed.find( "line 3" ) != std::string::npos && s_Printed.find( "'nothing'" ) != std::string::npos );
+	CHECK( !s.FindDag( 0, set, "h" ) );
+	CHECK( !Script( s, set, "if 1\n" ) && s_Printed.find( "SyntaxError" ) != std::string::npos );
+	CHECK( !Script( s, set, "open( 'x', 'w' )" ) && !Script( s, set, "import os\nos.system( 'x' )" ) && !Script( s, set, "from PySide import QtGui\nQtGui.QWidget()" ) );
+	CHECK( !Script( s, set, "def f(): f()\nf()" ) && !Script( s, set, "x = [ 1 ]\nwhile 1: x = x + x" ) );
+
+	// Constraints without a rig, and props on bones
+	CHECK( Script( s, set, "sfm.ParentConstraint( 'bip_hand_L', 'prop', mo=False )" ) );
+	s.Evaluate( SecondsToTime( 2.5 ) );
+	CHECK( Distance( Where( s, set, "prop" ), Where( s, set, "bip_hand_L" ) ) < 0.01f );
+	CHECK( s.Undo() );
+	CHECK( Script( s, set, "h = sfm.CreateAttachmentHandle( 'muzzle' )\nprint h.GetParent().GetName()" ) && s_Printed == "bip_hand_L\n" );
+	s.Evaluate( SecondsToTime( 2.5 ) );
+	CHECK( Near( Distance( Where( s, set, "muzzle" ), Where( s, set, "bip_hand_L" ) ), 5.0f ) );
+	CHECK( Script( s, set, "sfm.Parent( 'prop', 'bip_hand_L', logMode=vs.REPARENT_LOGS_MAINTAIN_WORLD )" ) );
+	s.Evaluate( SecondsToTime( 2.5 ) );
+	CHECK( Distance( Where( s, set, "prop" ), Vec3( 50, 0, 0 ) ) < 0.01f );
+	// the model file still has that bone at the top
+	CHECK( Distance( Concat( s.Models()[0].world, s.Models()[0].bones[4].local ).pos, Vec3( 50, 0, 0 ) ) < 0.01f );
+
+	// Locks
+	{
+		Session l;
+		DmxElement *m = AddArm( l );
+		DmxElement *lset = l.AnimSets( 0 ).back().element;
+		DmxElement *prop = m->Elems( "bones" )[4], *hand = m->Elems( "bones" )[3], *upper = m->Elems( "bones" )[1];
+		l.ClearUndo();
+		l.Evaluate( SecondsToTime( 1 ) );
+		Vec3 h = Where( l, lset, "bip_hand_L" ), p = Where( l, lset, "prop" );
+		CHECK( !l.LockState( 0, prop ) && l.Lock( 0, lset, prop, hand, 3 ) && l.LockState( 0, prop ) == 3 );
+		l.Evaluate( SecondsToTime( 1 ) );
+		CHECK( Distance( Where( l, lset, "prop" ), p ) < 0.01f );		// nothing jumps
+		l.Evaluate( SecondsToTime( 3 ) );
+		float d = Distance( Where( l, lset, "prop" ), Where( l, lset, "bip_hand_L" ) );
+		CHECK( Near( d, Distance( h, p ), 0.01f ) && Distance( Where( l, lset, "prop" ), p ) > 5 );
+		Vec3 p3 = Where( l, lset, "prop" );
+		CHECK( !l.Lock( 0, lset, upper, hand, 3 ) );		// the hand hangs from it
+		l.Evaluate( SecondsToTime( 3 ) );
+		CHECK( l.Unlock( 0, prop, 2 ) && l.LockState( 0, prop ) == 1 );
+		l.Evaluate( SecondsToTime( 3 ) );
+		CHECK( Distance( Where( l, lset, "prop" ), p3 ) < 0.01f );
+		CHECK( l.Unlock( 0, prop, 3 ) && !l.LockState( 0, prop ) && !l.Unlock( 0, prop, 3 ) );
+		l.Evaluate( SecondsToTime( 3 ) );
+		CHECK( Distance( Where( l, lset, "prop" ), p3 ) < 0.05f );
+		while ( l.Undo() ) {}
+		l.Evaluate( SecondsToTime( 3 ) );
+		CHECK( Distance( Where( l, lset, "prop" ), Vec3( 50, 0, 0 ) ) < 0.01f );
+		// to the world
+		l.Evaluate( SecondsToTime( 1 ) );
+		CHECK( l.Lock( 0, lset, hand, NULL, 1 ) );
+		l.Evaluate( SecondsToTime( 3 ) );
+		CHECK( Distance( Where( l, lset, "bip_hand_L" ), h ) < 0.01f );
+	}
+
+	// A light made by a script, on a bone
+	CHECK( Script( s, set,
+		"l = vs.CreateElement( 'DmeProjectedLight', 'lamp', 0 )\n"
+		"l.color = vs.Color( 255, 0, 0, 255 )\n"
+		"sfm.FindDag( 'bip_hand_L' ).AddChild( l )\n"
+		"a = sfm.CreateAnimationSet( 'lamp', target=l )\n"
+		"print a.FindControl( 'color_red' ).channel.toElement.GetTypeString()" ) );
+	CHECK( s_Printed == "DmePackColorOperator\n" );
+	s.Evaluate( SecondsToTime( 2.5 ) );
+	CHECK( s.Lights().size() == 1 && Distance( s.Lights()[0].world.pos, Where( s, set, "bip_hand_L" ) ) < 0.01f && s.Lights()[0].color[0] == 1.0f && s.Lights()[0].color[1] == 0.0f );
+}
+
+static void TestImport()
+{
+	std::string error;
+	AnimClip c;
+	const char smd[] =
+		"version 1\r\nnodes\r\n0 \"root\" -1\r\n3 \"child bone\" 0\r\nend\r\nskeleton\r\ntime 5\r\n0 1 2 3 0 0 0\r\n3 0 0 1 0 0 1.570796\r\n"
+		"time 8\r\n0 4 2 3 0 0 0\r\nend\r\n";
+	CHECK( c.LoadSmd( smd, sizeof( smd ) - 1, 30, error ) );
+	CHECK( c.bones.size() == 2 && c.bones[1] == "child bone" && c.times.size() == 2 && c.Duration() == 1000 );
+	CHECK( Near( c.poses[0][0].pos.x, -2 ) && Near( c.poses[0][0].pos.y, 1 ) && Near( c.poses[1][0].pos.y, 4 ) );
+	CHECK( Near( c.poses[1][1].rot.z, 0.70711f ) );
+	for ( size_t n = 0; n < sizeof( smd ); n += 3 )
+		c.LoadSmd( smd, n, 30, error );
+	CHECK( !c.LoadSmd( "hello", 5, 30, error ) && !error.empty() );
+
+	// Out of one session into another
+	Session a, b;
+	AddArm( a );
+	std::string file = Bytes( a );
+	CHECK( c.LoadDmx( file.data(), file.size(), error ) );
+	CHECK( std::find( c.bones.begin(), c.bones.end(), "bip_hand_L" ) != c.bones.end() && c.Duration() == SecondsToTime( 4 ) );
+	DmxElement *m = AddArm( b );
+	DmxElement *set = b.AnimSets( 0 ).back().element;
+	CHECK( b.ImportAnimation( 0, m, SecondsToTime( 1 ), c ) == 5 );
+	a.Evaluate( SecondsToTime( 2 ) );
+	b.Evaluate( SecondsToTime( 3 ) );
+	CHECK( Distance( Where( a, a.AnimSets( 0 ).back().element, "bip_hand_L" ), Where( b, set, "bip_hand_L" ) ) < 0.01f );
+	a.Evaluate( SecondsToTime( 0.5 ) );
+	b.Evaluate( SecondsToTime( 0.5 ) );		// what comes before stays, up to the last key
+	CHECK( b.Undo() );
+	b.Evaluate( SecondsToTime( 3 ) );
+	a.Evaluate( SecondsToTime( 3 ) );
+	CHECK( Distance( Where( a, a.AnimSets( 0 ).back().element, "bip_hand_L" ), Where( b, set, "bip_hand_L" ) ) < 0.01f );
+
+	std::vector<std::string> mats( 2, "models/player/head" );
+	CHECK( a.AddOverrideMaterials( 0, a.Models()[0].element, mats ) && !a.AddOverrideMaterials( 0, a.Models()[0].element, mats ) );
+	CHECK( a.Models()[0].element->Elems( "materials" ).size() == 2 && a.Models()[0].element->Elems( "materials" )[1]->Str( "mtlName" ) == mats[1] );
+	CHECK( a.RemoveOverrideMaterials( 0, a.Models()[0].element ) && a.Undo() && a.Models()[0].element->Elems( "materials" ).size() == 2 );
+	CHECK( a.Undo() && a.Models()[0].element->Elems( "materials" ).empty() );
+}
+
+static void TestCameraControls()
+{
+	Session s;
+	s.CreateNew( "camera", "map", SecondsToTime( 4 ) );
+	static const char *names[] = { "fieldOfView", "focalDistance", "aperture", "toneMapScale", "bloomScale", "SSAOBias", "SSAOStrength", "SSAORadius", "transform" };
+	std::vector<AnimSet> sets = s.AnimSets( 0 );
+	CHECK( sets.size() == 1 && sets[0].root.children.size() == 1 && sets[0].root.children[0].name == "all" && sets[0].root.children[0].controls.size() == 9 );
+	for ( int i = 0; i < 9; ++i )
+		CHECK( sets[0].root.children[0].controls[i].name == names[i] );
+	s.Evaluate( 0 );
+	CHECK( Near( s.Camera().focalDistance, 72 ) && Near( s.Camera().aperture, 0.2f ) && Near( s.Camera().toneMapScale, 1 ) );
+	CHECK( s.SetSliderUnits( 0, s.Camera().element, "focalDistance", 0, 300 ) );
+	CHECK( s.SetSliderUnits( 0, s.Camera().element, "fieldOfView", 0, 33 ) );
+	CHECK( !s.SetSliderUnits( 0, s.Camera().element, "nothing", 0, 33 ) );
+	s.Evaluate( 0 );
+	CHECK( Near( s.Camera().focalDistance, 300, 0.01f ) && Near( s.Camera().fov, 33, 0.01f ) );
+
+	// The halves of a split shot share nothing
+	CHECK( s.SplitShot( 0, SecondsToTime( 2 ) ) );
+	s.Evaluate( SecondsToTime( 3 ) );
+	CHECK( Near( s.Camera().fov, 33, 0.01f ) );
+	CHECK( s.SetSliderUnits( 1, s.Camera().element, "fieldOfView", SecondsToTime( 3 ), 80 ) );
+	s.Evaluate( SecondsToTime( 1 ) );
+	CHECK( Near( s.Camera().fov, 33, 0.01f ) );
+}
+
 int main( int argc, char **argv )
 {
 	if ( argc >= 3 && !strcmp( argv[1], "write" ) )
@@ -854,6 +1198,10 @@ int main( int argc, char **argv )
 	TestMotionEditing();
 	TestGraph();
 	TestShots();
+	TestCameraControls();
+	TestImport();
+	TestRig();
+	TestScripts();
 	TestRandomEdits( 100 );
 	TestFuzz( argc > 1 ? atoi( argv[1] ) : 2000 );
 	printf( "%d checks, %d failed\n", s_nChecks, s_nFailed );

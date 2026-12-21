@@ -8,6 +8,7 @@
 #include "engine/IEngineTrace.h"
 #include "collisionutils.h"
 #include "sfm_ui.h"
+#include <set>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -75,6 +76,10 @@ private:
 	void		PaintGizmo( const SFMProjection_t &proj );
 	void		PaintObjects( const SFMProjection_t &proj );
 	void		CameraMenu();
+	void		StartFlying( Drag_t drag );
+	void		Fly();
+	void		ApplyFlight();
+	static bool	MoveKeys( Vector &move, const QAngle &angles );
 
 	int			m_n;
 	HFont		m_hTimecode;
@@ -82,7 +87,11 @@ private:
 	Drag_t		m_Drag;
 	MouseCode	m_DragButton;
 	int			m_nPressX, m_nPressY, m_nAxis, m_nHoverAxis;
-	int			m_nLockX, m_nLockY;
+	int			m_nLockX, m_nLockY;		// where the hidden cursor is kept while flying, on the screen
+	Vector		m_FlyOrigin;
+	QAngle		m_FlyAngles;
+	float		m_flFlyFov;
+	bool		m_bFlyFov;
 	bool		m_bUndoOpen;
 	sfm::Control	m_DragControl;
 	sfm::Transform	m_DragParent, m_DragWorld;
@@ -101,8 +110,8 @@ CSFMViewport::CSFMViewport( int n ) : BaseClass( "Viewport", n ? "Secondary View
 	m_pTools[3] = new CSFMButton( this, ICON_SCREEN, "", "tool 3", "Move across the screen" );
 	static const struct { SFMIcon_t icon; const char *command, *tip; } transport[8] =
 	{
-		{ ICON_SHOT_FIRST, "start", "Start of the film" }, { ICON_SHOT_PREV, "shotfirst", "Previous cut (Shift+Left)" }, { ICON_FRAME_BACK, "frameback", "One frame back (Left)" },
-		{ ICON_FRAME_NEXT, "framenext", "One frame on (Right)" }, { ICON_SHOT_NEXT, "shotlast", "Next cut (Shift+Right)" }, { ICON_SHOT_LAST, "end", "End of the film" },
+		{ ICON_SHOT_FIRST, "start", "Start of the film" }, { ICON_SHOT_PREV, "shotfirst", "Previous cut (Up)" }, { ICON_FRAME_BACK, "frameback", "One frame back (Left)" },
+		{ ICON_FRAME_NEXT, "framenext", "One frame on (Right)" }, { ICON_SHOT_NEXT, "shotlast", "Next cut (Down)" }, { ICON_SHOT_LAST, "end", "End of the film" },
 	};
 	for ( int i = 0; i < 6; ++i )
 		m_pTransport[i] = new CSFMButton( this, transport[i].icon, "", transport[i].command, transport[i].tip );
@@ -176,24 +185,105 @@ void CSFMViewport::OnThink()
 	V_sprintf_safe( sz, "%s", pCamera ? pCamera->name.c_str() : "Work Camera" );
 	m_pCamera->SetText( sz );
 
+	Vector move;
+	if ( m_Drag == DRAG_PENDING && MoveKeys( move, QAngle( 0, 0, 0 ) ) )
+		StartFlying( DRAG_LOOK );		// holding a button and a key is enough, the mouse doesn't have to move first
+	if ( m_Drag == DRAG_LOOK || m_Drag == DRAG_PAN )
+		Fly();
+}
+
+//-----------------------------------------------------------------------------
+// Flying. The view is kept here while a button is held: turning and moving happen in the
+// same frame, and neither may start from a camera that doesn't know about the other yet.
+//-----------------------------------------------------------------------------
+bool CSFMViewport::MoveKeys( Vector &move, const QAngle &angles )
+{
+	Vector forward, right, up( 0, 0, 1 );
+	AngleVectors( angles, &forward, &right, NULL );
+	move.Init();
+	bool bAny = false;
+	const struct { KeyCode key; Vector dir; } keys[] =
+	{
+		{ KEY_W, forward }, { KEY_S, -forward }, { KEY_D, right }, { KEY_A, -right }, { KEY_Z, up }, { KEY_E, up }, { KEY_X, -up }, { KEY_C, -up },
+	};
+	for ( int i = 0; i < ARRAYSIZE( keys ); ++i )
+	{
+		if ( !input()->IsKeyDown( keys[i].key ) )
+			continue;
+		move += keys[i].dir;
+		bAny = true;
+	}
+	return bAny;
+}
+
+void CSFMViewport::StartFlying( Drag_t drag )
+{
+	m_Drag = drag;
+	SFMView_t view = View();
+	m_FlyOrigin = view.origin;
+	m_FlyAngles = view.angles;
+	m_flFlyFov = view.fov;
+	m_bFlyFov = false;
+	if ( SFMEd()->ViewportCamera( m_n ) )
+	{
+		SFM()->GetSession().BeginUndo( "Move camera" );
+		m_bUndoOpen = true;
+	}
+	else
+		m_FlyAngles.z = 0.0f;
+
+	// The cursor stays in the middle of the picture, where there is room in every direction
+	SetCursor( dc_blank );
+	m_nLockX = view.x + view.w / 2;
+	m_nLockY = view.y + view.h / 2;
+	LocalToScreen( m_nLockX, m_nLockY );
+	surface()->SurfaceSetCursorPos( m_nLockX, m_nLockY );
+}
+
+void CSFMViewport::Fly()
+{
+	// Asks the system where the cursor is instead of waiting for events, which can be late or missing while keys are down
+	int x, y;
+	surface()->SurfaceGetCursorPos( x, y );
+	int dx = x - m_nLockX, dy = y - m_nLockY;
+	if ( dx || dy )
+		surface()->SurfaceSetCursorPos( m_nLockX, m_nLockY );
+
+	SFMView_t view = View();
+	Vector move;
+	bool bChanged = dx || dy;
 	if ( m_Drag == DRAG_LOOK )
 	{
-		SFMView_t view = View();
-		Vector forward, right, up( 0, 0, 1 ), move( 0, 0, 0 );
-		AngleVectors( view.angles, &forward, &right, NULL );
-		if ( input()->IsKeyDown( KEY_W ) ) move += forward;
-		if ( input()->IsKeyDown( KEY_S ) ) move -= forward;
-		if ( input()->IsKeyDown( KEY_D ) ) move += right;
-		if ( input()->IsKeyDown( KEY_A ) ) move -= right;
-		if ( input()->IsKeyDown( KEY_Z ) || input()->IsKeyDown( KEY_E ) ) move += up;
-		if ( input()->IsKeyDown( KEY_X ) || input()->IsKeyDown( KEY_C ) ) move -= up;
-		if ( move.LengthSqr() > 0 )
+		// Slower when zoomed in, so that the picture moves about as far
+		float flScale = 0.15f * clamp( m_flFlyFov / 75.0f, 0.05f, 1.0f );
+		m_FlyAngles.x = clamp( m_FlyAngles.x + dy * flScale, -89.0f, 89.0f );
+		m_FlyAngles.y = AngleNormalize( m_FlyAngles.y - dx * flScale );
+		if ( MoveKeys( move, m_FlyAngles ) )
 		{
-			float flSpeed = sfm_flyspeed.GetFloat() * ( input()->IsKeyDown( KEY_LSHIFT ) ? 3.0f : 1.0f ) * ( input()->IsKeyDown( KEY_LCONTROL ) ? 0.2f : 1.0f );
+			bool bFast = input()->IsKeyDown( KEY_LSHIFT ), bSlow = input()->IsKeyDown( KEY_LCONTROL );
 			VectorNormalize( move );
-			pEditor->MoveViewportCamera( m_n, view.origin + move * flSpeed * MIN( gpGlobals->absoluteframetime, 0.1f ), view.angles );
+			m_FlyOrigin += move * sfm_flyspeed.GetFloat() * ( bFast ? 3.0f : 1.0f ) * ( bSlow ? 0.2f : 1.0f ) * MIN( gpGlobals->absoluteframetime, 0.1f );
+			bChanged = true;
 		}
 	}
+	else
+	{
+		Vector right, up;
+		AngleVectors( m_FlyAngles, NULL, &right, &up );
+		m_FlyOrigin += up * ( dy * 0.5f ) - right * ( dx * 0.5f );
+	}
+	if ( bChanged )
+		ApplyFlight();
+}
+
+void CSFMViewport::ApplyFlight()
+{
+	// Always from where the drag started, so that nothing adds up
+	if ( m_bUndoOpen )
+		SFM()->GetSession().RevertUndo();
+	SFMEd()->MoveViewportCamera( m_n, m_FlyOrigin, m_FlyAngles );
+	if ( m_bFlyFov )
+		SFMEd()->SetViewportFov( m_n, m_flFlyFov );
 }
 
 bool CSFMViewport::InPicture( int x, int y )
@@ -221,6 +311,35 @@ bool CSFMViewport::Pick( int x, int y, Hit_t &hit )
 		const sfm::DmxElement *pTarget = sets[i].target;
 		if ( !pTarget || pTarget == pLookingThrough )
 			continue;
+		std::vector<sfm::Control> controls;
+		CSFMEditor::PickableControls( sets[i], controls );
+		if ( controls.empty() )
+			continue;
+
+		// Handles of rigs lie on top of everything
+		std::set<std::string> names;
+		std::string first;
+		for ( size_t c = 0; c < controls.size(); ++c )
+		{
+			if ( !controls[c].isTransform )
+				continue;
+			names.insert( controls[c].name );
+			if ( first.empty() )
+				first = controls[c].name;
+			sfm::Transform parent, world;
+			float hx, hy;
+			if ( controls[c].element->Elem( "rigDag" ) && SFM()->ControlWorld( controls[c], parent, world ) && proj.ToScreen( ToVector( world.pos ), hx, hy ) )
+			{
+				float d = sqrtf( Square( hx - x ) + Square( hy - y ) );
+				if ( d < 9.0f && d * 0.01f < flBest )
+				{
+					flBest = d * 0.01f;
+					hit.target = pTarget;
+					hit.control = controls[c].name;
+				}
+			}
+		}
+
 		std::vector<CSFMClient::Bone_t> bones;
 		Vector mins, maxs;
 		if ( pTarget->type == "DmeGameModel" && SFM()->ModelBones( pTarget, bones ) )
@@ -261,12 +380,14 @@ bool CSFMViewport::Pick( int x, int y, Hit_t &hit )
 				flBest = flDepth;
 				hit.target = pTarget;
 				hit.control = bones.size() > 1 && pSelected && pSelected->target == pTarget ? bones[ nBone ].name : "rootTransform";
+				if ( !names.count( hit.control ) )
+					hit.control = names.count( "rootTransform" ) ? "rootTransform" : first;		// a rig moves this bone
 			}
 			else if ( nBone < 0 && bBox && bones.size() < 3 && ( tr.endpos - start ).Length() < flBest )
 			{
 				flBest = ( tr.endpos - start ).Length();
 				hit.target = pTarget;
-				hit.control = "rootTransform";
+				hit.control = names.count( "rootTransform" ) ? "rootTransform" : first;
 			}
 			continue;
 		}
@@ -423,7 +544,12 @@ void CSFMViewport::DragTo( int x, int y )
 void CSFMViewport::StopDrag()
 {
 	if ( m_Drag == DRAG_LOOK || m_Drag == DRAG_PAN )
+	{
 		SetCursor( dc_arrow );
+		int x = m_nPressX, y = m_nPressY;
+		LocalToScreen( x, y );
+		surface()->SurfaceSetCursorPos( x, y );
+	}
 	m_Drag = DRAG_NONE;
 	m_nAxis = -1;
 	if ( m_bUndoOpen )
@@ -494,16 +620,7 @@ void CSFMViewport::OnMouseReleased( MouseCode code )
 	{
 		if ( bHit )
 			SFMEd()->SelectByTarget( hit.target, hit.control.empty() ? NULL : hit.control.c_str() );
-		Menu *pMenu = new Menu( this, "ViewportMenu" );
-		pMenu->AddMenuItem( "Add model...", new KeyValues( "Command", "command", "addmodel" ), this );
-		pMenu->AddMenuItem( "Add camera", new KeyValues( "Command", "command", "addcamera" ), this );
-		pMenu->AddMenuItem( "Add light", new KeyValues( "Command", "command", "addlight" ), this );
-		if ( bHit )
-		{
-			pMenu->AddSeparator();
-			pMenu->AddMenuItem( "Delete", new KeyValues( "Command", "command", "delete" ), this );
-		}
-		SFM_ShowMenu( pMenu );
+		SFM_ShowObjectMenu( bHit );
 	}
 }
 
@@ -518,39 +635,11 @@ void CSFMViewport::OnCursorMoved( int x, int y )
 	{
 		if ( abs( x - m_nPressX ) + abs( y - m_nPressY ) < 5 )
 			return;
-		m_Drag = m_DragButton == MOUSE_MIDDLE ? DRAG_PAN : DRAG_LOOK;
-		SetCursor( dc_blank );
-		m_nLockX = m_nPressX;
-		m_nLockY = m_nPressY;
-		if ( SFMEd()->ViewportCamera( m_n ) )
-		{
-			SFM()->GetSession().BeginUndo( "Move camera" );
-			m_bUndoOpen = true;
-		}
+		StartFlying( m_DragButton == MOUSE_MIDDLE ? DRAG_PAN : DRAG_LOOK );
+		return;
 	}
 	if ( m_Drag != DRAG_LOOK && m_Drag != DRAG_PAN )
-	{
 		DragTo( x, y );
-		return;
-	}
-
-	int dx = x - m_nLockX, dy = y - m_nLockY;
-	if ( !dx && !dy )
-		return;
-	SFMView_t view = View();
-	SFMProjection_t proj( view );
-	if ( m_Drag == DRAG_LOOK )
-	{
-		view.angles.x = clamp( view.angles.x + dy * 0.15f, -89.0f, 89.0f );
-		view.angles.y = AngleNormalize( view.angles.y - dx * 0.15f );
-		view.angles.z = SFMEd()->ViewportCamera( m_n ) ? view.angles.z : 0.0f;
-	}
-	else
-		view.origin += proj.up * ( dy * 0.5f ) - proj.right * ( dx * 0.5f );
-	SFMEd()->MoveViewportCamera( m_n, view.origin, view.angles );
-	int lx = m_nLockX, ly = m_nLockY;
-	LocalToScreen( lx, ly );
-	input()->SetCursorPos( lx, ly );
 }
 
 void CSFMViewport::OnMouseWheeled( int delta )
@@ -560,16 +649,32 @@ void CSFMViewport::OnMouseWheeled( int delta )
 	ScreenToLocal( x, y );
 	if ( !InPicture( x, y ) && m_Drag == DRAG_NONE )
 		return;
-	if ( m_Drag == DRAG_LOOK )
+	bool bFlying = m_Drag == DRAG_LOOK || m_Drag == DRAG_PAN;
+	if ( m_Drag != DRAG_NONE && m_Drag != DRAG_PENDING && !bFlying )
+		return;
+	if ( input()->IsKeyDown( KEY_LCONTROL ) || input()->IsKeyDown( KEY_RCONTROL ) )
 	{
 		sfm_flyspeed.SetValue( clamp( sfm_flyspeed.GetFloat() * ( delta > 0 ? 1.25f : 0.8f ), 5.0f, 5000.0f ) );
 		SFM()->SetStatus( "Fly speed %.0f", sfm_flyspeed.GetFloat() );
 		return;
 	}
-	SFMView_t view = View();
-	Vector forward;
-	AngleVectors( view.angles, &forward );
-	SFMEd()->MoveViewportCamera( m_n, view.origin + forward * ( delta * sfm_flyspeed.GetFloat() * 0.08f ), view.angles );
+
+	// Up is closer. Steps get smaller the closer it is.
+	float flFov = bFlying ? m_flFlyFov : View().fov;
+	flFov = clamp( flFov * powf( 0.94f, delta ), 5.0f, 110.0f );
+	if ( bFlying )
+	{
+		m_flFlyFov = flFov;
+		m_bFlyFov = true;
+		ApplyFlight();
+	}
+	else
+	{
+		SFM()->GetSession().BeginUndo( "Field of view" );
+		SFMEd()->SetViewportFov( m_n, flFov );
+		SFM()->GetSession().EndUndo();
+	}
+	SFM()->SetStatus( "Field of view %.1f", flFov );
 }
 
 //-----------------------------------------------------------------------------
@@ -649,6 +754,24 @@ void CSFMViewport::PaintObjects( const SFMProjection_t &proj )
 		if ( !t || t == pThrough )
 			continue;
 		bool bSelected = pSelected && pSelected->element == sets[i].element;
+		if ( !t->Bool( "visible", true ) )
+			continue;
+		if ( bSelected )
+		{
+			std::vector<sfm::Control> controls;
+			CSFMEditor::PickableControls( sets[i], controls );
+			for ( size_t c = 0; c < controls.size(); ++c )
+			{
+				sfm::Transform parent, world;
+				float hx, hy;
+				if ( !controls[c].isTransform || !controls[c].element->Elem( "rigDag" ) || !SFM()->ControlWorld( controls[c], parent, world ) ||
+					 !proj.ToScreen( ToVector( world.pos ), hx, hy ) )
+					continue;
+				surface()->DrawSetColor( SFM_COLOR_GROUP );
+				surface()->DrawOutlinedRect( (int)hx - 5, (int)hy - 5, (int)hx + 6, (int)hy + 6 );
+				surface()->DrawOutlinedRect( (int)hx - 4, (int)hy - 4, (int)hx + 5, (int)hy + 5 );
+			}
+		}
 		if ( t->type == "DmeGameModel" )
 		{
 			std::vector<CSFMClient::Bone_t> bones;
@@ -832,6 +955,7 @@ void CSFMViewport::OnCommand( const char *pszCommand )
 				SFMEd()->GetViewportCamera( m_n, view );
 				v.workOrigin = view.origin;
 				v.workAngles = QAngle( view.angles.x, view.angles.y, 0 );
+				v.workFov = view.fov;
 			}
 			v.mode = !V_stricmp( a, "work" ) ? CAMERA_WORK : CAMERA_SHOT;
 		}

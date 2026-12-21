@@ -552,16 +552,9 @@ public:
 	}
 };
 
-#ifdef SFM_DLL
-bool SFM_ViewSetsExposure();
-#endif
 
 void CLuminanceHistogramSystem::Update( void )
 {
-#ifdef SFM_DLL
-	if ( !SFM_ViewSetsExposure() )
-		return;		// one exposure for all viewports, measured in the first one
-#endif
 	UpdateLuminanceRanges();
 
 	// find which histogram entries should have something done this frame
@@ -772,8 +765,15 @@ float CLuminanceHistogramSystem::GetTargetTonemapScalar( bool bGetIdealTargetFor
 	}
 }
 
+#ifdef SFM_DLL
+float SFM_BloomScale();
+#endif
+
 static float GetCurrentBloomScale( void )
 {
+#ifdef SFM_DLL
+	return SFM_BloomScale();
+#endif
 	// Use the appropriate bloom scale settings.  Mapmakers's overrides the convar settings.
 	float flCurrentBloomScale = 1.0f;
 	if ( g_bUseCustomBloomScale )
@@ -1465,6 +1465,9 @@ static float GetBloomAmount( void )
 		float rate = mat_bloomamount_rate.GetFloat();
 
 		// Use the appropriate bloom scale settings.  Mapmakers's overrides the convar settings.
+#ifdef SFM_DLL
+		rate = 1.0f;	// every viewport has its own, and exported pictures must not depend on what came before
+#endif
 		currentBloomAmount = GetCurrentBloomScale() * rate + ( 1.0f - rate ) * currentBloomAmount;
 		flBloomAmount = currentBloomAmount;
 	}
@@ -1611,6 +1614,9 @@ static void Generate8BitBloomTexture( IMatRenderContext *pRenderContext, float f
 
 static void DoPreBloomTonemapping( IMatRenderContext *pRenderContext, int nX, int nY, int nWidth, int nHeight, float flAutoExposureMin, float flAutoExposureMax )
 {
+#ifdef SFM_DLL
+	return;		// the camera says how bright the picture is, see CViewRender::Render
+#endif
 	// Update HDR histogram before bloom
 	if ( mat_dynamic_tonemapping.GetInt() || mat_show_histogram.GetInt() )
 	{

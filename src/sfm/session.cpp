@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
+#include <memory>
 #include <set>
 
 namespace sfm
@@ -132,24 +133,6 @@ struct Session::Playback		// a channel playing its log
 
 	Playback() : clip( NULL ), times( NULL ), values( NULL ), curves( NULL ), fallback( NULL ), to( NULL ), toIndex( 0 ) {}
 	void Run( int nShotTime ) const;
-};
-
-struct AttrRef
-{
-	DmxAttr	*attr;
-	int		index;
-	AttrRef() : attr( NULL ), index( 0 ) {}
-	AttrRef( DmxAttr *a, int i ) : attr( a ), index( i ) {}
-};
-
-struct Session::Operator
-{
-	ExpressionProgram	expr;		// only for expression operators
-	bool				isExpr;
-	AttrRef				from;		// for connections and pass-through channels
-	std::vector<AttrRef> to;
-	std::vector<const DmxAttr *> inputs;
-	Operator() : isExpr( false ) {}
 };
 
 struct Session::ShotProgram
@@ -312,7 +295,8 @@ void Session::Playback::Run( int nShotTime ) const
 //-----------------------------------------------------------------------------
 // Session
 //-----------------------------------------------------------------------------
-Session::Session() : m_duration( 0 ), m_active( -1 ), m_undoDepth( 0 ), m_revision( 0 ), m_clipsShot( -1 )
+Session::Session() : m_duration( 0 ), m_active( -1 ), m_undoDepth( 0 ), m_revision( 0 ), m_clipsShot( -1 ),
+	m_modelInfoFn( NULL ), m_parentsShot( -1 ), m_bakeStep( TIME_UNITS_PER_SECOND / 24 )
 {
 	m_camera = CameraState();
 	m_camera.fov = 75.0f;
@@ -336,6 +320,8 @@ bool Session::Attach()
 	m_unsupported.clear();
 	m_clips.clear();
 	m_clipsShot = -1;
+	m_parents.clear();
+	m_parentsShot = -1;
 	++m_revision;
 	m_duration = 0;
 	m_active = -1;
@@ -453,7 +439,7 @@ int Session::ShotAt( int nTime ) const
 	return -1;
 }
 
-static AttrRef Resolve( DmxElement *e, const std::string &attr, int nIndex )
+AttrRef Resolve( DmxElement *e, const std::string &attr, int nIndex )
 {
 	AttrRef r;
 	if ( e && !e->external )
@@ -590,6 +576,34 @@ void Session::BuildProgram( int nShot )
 				pending.push_back( op );
 			}
 		}
+		else if ( e->type == "DmePackColorOperator" || e->type == "DmePackVector3Operator" || e->type == "DmePackVector2Operator" )
+		{
+			// Several numbers into one color or vector
+			bool bColor = e->type == "DmePackColorOperator";
+			static const char *names[2][4] = { { "x", "y", "z", "w" }, { "red", "green", "blue", "alpha" } };
+			Operator op;
+			op.pack = true;
+			AttrRef to = Resolve( e, bColor ? "color" : "vector", 0 );
+			for ( int k = 0; to.attr && k < ( bColor ? 4 : e->type == "DmePackVector3Operator" ? 3 : 2 ); ++k )
+			{
+				const DmxAttr *in = e->Find( names[ bColor ][k] );
+				if ( in && in->type == DMX_FLOAT )
+					op.inputs.push_back( in );
+			}
+			if ( to.attr && !op.inputs.empty() && ( to.attr->type == DMX_COLOR || (int)to.attr->floats.size() >= (int)op.inputs.size() ) )
+			{
+				op.to.push_back( to );
+				pending.push_back( op );
+			}
+		}
+		else if ( e->type.compare( 0, 6, "DmeRig" ) == 0 )
+		{
+			Operator op;
+			if ( ReadConstraint( e, op ) )
+				pending.push_back( op );
+			else if ( e->type != "DmeRig" )
+				NoteUnsupported( e->type );
+		}
 		else if ( e->type == "DmeGlobalFlexControllerOperator" || e->type == "DmeTransformControl" || e->type == "DmeChannel" )
 		{
 			// Flex weights are read straight off the operator, controls are only a UI handle,
@@ -651,6 +665,24 @@ void Session::BuildProgram( int nShot )
 
 void Session::RunOperator( const Operator &op )
 {
+	if ( op.constraint )
+	{
+		RunConstraint( *op.constraint );
+		return;
+	}
+	if ( op.pack )
+	{
+		DmxAttr *to = op.to[0].attr;
+		for ( size_t i = 0; i < op.inputs.size(); ++i )
+		{
+			float f = op.inputs[i]->floats[0];
+			if ( to->type == DMX_COLOR )
+				to->ints[i] = (int)( std::min( std::max( f, 0.0f ), 1.0f ) * 255.0f + 0.5f );
+			else
+				to->floats[i] = f;
+		}
+		return;
+	}
 	if ( op.isExpr )
 	{
 		op.to[0].attr->floats[0] = op.expr.Run();
@@ -696,6 +728,13 @@ void Session::Evaluate( int nTime )
 		m_camera.fov = m_camera.element->Float( "fieldOfView", 75.0f );
 		m_camera.zNear = m_camera.element->Float( "zNear", 3.0f );
 		m_camera.zFar = m_camera.element->Float( "zFar", 28400.0f );
+		m_camera.focalDistance = m_camera.element->Float( "focalDistance", 72.0f );
+		m_camera.aperture = m_camera.element->Float( "aperture", 0.0f );
+		m_camera.toneMapScale = m_camera.element->Float( "toneMapScale", 1.0f );
+		m_camera.bloomScale = m_camera.element->Float( "bloomScale", 0.0f );
+		m_camera.ssaoBias = m_camera.element->Float( "SSAOBias", 0.0f );
+		m_camera.ssaoStrength = m_camera.element->Float( "SSAOStrength", 0.0f );
+		m_camera.ssaoRadius = m_camera.element->Float( "SSAORadius", 0.0f );
 	}
 }
 
@@ -716,7 +755,13 @@ void Session::GatherScene( const DmxElement *pDag, const Transform &parent, bool
 	if ( e->type == "DmeGameModel" )
 	{
 		GatherModel( e, world, bVisible );
-		return;		// its children are the bones
+
+		// Its children are the bones, but other things can hang on those
+		EnsureNodes();
+		std::map<const DmxElement *, std::vector< std::pair<const DmxElement *, const DmxElement *> > >::const_iterator it = m_attached.find( e );
+		for ( size_t i = 0; it != m_attached.end() && i < it->second.size(); ++i )
+			GatherScene( it->second[i].first, NodeWorld( it->second[i].second ), bVisible, nDepth + 1 );
+		return;
 	}
 	if ( e->type == "DmeProjectedLight" )
 	{
@@ -758,39 +803,8 @@ void Session::GatherScene( const DmxElement *pDag, const Transform &parent, bool
 	}
 }
 
-static bool FindInTree( const DmxElement *pDag, const Transform &parent, const DmxElement *pWanted, Transform &out, int nDepth )
-{
-	if ( !pDag || nDepth > 256 )
-		return false;
-	Transform world = Concat( parent, ReadTransform( pDag->Elem( "transform" ) ) );
-	if ( pDag == pWanted )
-	{
-		out = world;
-		return true;
-	}
-	if ( pDag->type == "DmeGameModel" )
-		return false;
-	const std::vector<DmxElement *> &children = pDag->Elems( "children" );
-	for ( size_t i = 0; i < children.size(); ++i )
-	{
-		if ( FindInTree( children[i], world, pWanted, out, nDepth + 1 ) )
-			return true;
-	}
-	return false;
-}
-
-bool Session::WorldTransform( const DmxElement *pDag, Transform &world ) const
-{
-	if ( m_active < 0 || !pDag )
-		return false;
-	if ( FindInTree( m_shots[ m_active ].clip->Elem( "scene" ), Transform(), pDag, world, 0 ) )
-		return true;
-	world = ReadTransform( pDag->Elem( "transform" ) );
-	return true;
-}
-
 // "bone 12 (bip_head)" -> bip_head
-static std::string BoneName( const std::string &s )
+std::string BoneName( const std::string &s )
 {
 	size_t a = s.find( '(' ), b = s.rfind( ')' );
 	if ( s.compare( 0, 5, "bone " ) == 0 && a != std::string::npos && b != std::string::npos && b > a )
@@ -815,6 +829,7 @@ void Session::GatherModel( DmxElement *e, const Transform &world, bool bVisible 
 	if ( m.hasViewTarget )
 		m.viewTarget = Vec3( view[0], view[1], view[2] );
 
+	EnsureNodes();
 	const std::vector<DmxElement *> &bones = e->Elems( "bones" );
 	m.bones.resize( bones.size() );
 	for ( size_t i = 0; i < bones.size(); ++i )
@@ -825,6 +840,11 @@ void Session::GatherModel( DmxElement *e, const Transform &world, bool bVisible 
 		const DmxElement *t = bones[i]->type == "DmeTransform" ? bones[i] : bones[i]->Elem( "transform" );
 		m.bones[i].name = BoneName( bones[i]->name );
 		m.bones[i].local = ReadTransform( t );
+
+		// A bone that was given another parent; the model still wants it relative to its own
+		std::map<const DmxElement *, const DmxElement *>::const_iterator own = m_boneParents.find( t ), now = m_parents.find( t );
+		if ( own != m_boneParents.end() && now != m_parents.end() && own->second != now->second )
+			m.bones[i].local = Concat( Inverse( NodeWorld( own->second ) ), NodeWorld( t ) );
 	}
 
 	const std::vector<DmxElement *> &flexes = e->Elems( "globalFlexControllers" );

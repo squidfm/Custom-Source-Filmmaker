@@ -16,7 +16,7 @@
 namespace sfm
 {
 
-static DmxElement *CreateTransform( DmxDocument &doc, const std::string &name, const Transform &t )
+DmxElement *CreateTransform( DmxDocument &doc, const std::string &name, const Transform &t )
 {
 	DmxElement *e = doc.Create( "DmeTransform", name );
 	const float p[3] = { t.pos.x, t.pos.y, t.pos.z };
@@ -26,7 +26,7 @@ static DmxElement *CreateTransform( DmxDocument &doc, const std::string &name, c
 	return e;
 }
 
-static DmxElement *CreateDag( DmxDocument &doc, const char *pszType, const std::string &name, const Transform &t )
+DmxElement *CreateDag( DmxDocument &doc, const char *pszType, const std::string &name, const Transform &t )
 {
 	DmxElement *e = doc.Create( pszType, name );
 	e->SetElem( "transform", CreateTransform( doc, name, t ) );
@@ -161,11 +161,6 @@ void Session::Append( DmxElement *e, const char *pszAttr, DmxElement *pChild )
 {
 	Touch( e->Array( pszAttr, DMX_ELEMENT ) );
 	e->Append( pszAttr, pChild );
-}
-
-static void Erase( std::vector<DmxElement *> &list, const DmxElement *e )
-{
-	list.erase( std::remove( list.begin(), list.end(), e ), list.end() );
 }
 
 //-----------------------------------------------------------------------------
@@ -477,7 +472,7 @@ DmxElement *Session::FindOrCreateChannel( int nShot, DmxElement *pTarget, const 
 //-----------------------------------------------------------------------------
 // Animation sets
 //-----------------------------------------------------------------------------
-static DmxElement *CreateControlGroup( DmxDocument &doc, const std::string &name )
+DmxElement *CreateControlGroup( DmxDocument &doc, const std::string &name )
 {
 	DmxElement *g = doc.Create( "DmeControlGroup", name );
 	g->Array( "children", DMX_ELEMENT );
@@ -502,7 +497,7 @@ DmxElement *Session::CreateAnimSet( int nShot, const std::string &name, const ch
 	return set;
 }
 
-void Session::AddTransformControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTransform )
+DmxElement *Session::AddTransformControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTransform, bool bPos, bool bRot )
 {
 	DmxElement *c = doc.Create( "DmeTransformControl", name );
 	Transform t = ReadTransform( pTransform );
@@ -510,16 +505,23 @@ void Session::AddTransformControl( int nShot, DmxElement *pGroup, DmxElement *pS
 	const float r[4] = { t.rot.x, t.rot.y, t.rot.z, t.rot.w };
 	c->SetVec( "valuePosition", DMX_VECTOR3, p );
 	c->SetVec( "valueOrientation", DMX_QUATERNION, r );
-	DmxElement *cp = FindOrCreateChannel( nShot, pTransform, "position", DMX_VECTOR3, pSet->name );
-	DmxElement *cr = FindOrCreateChannel( nShot, pTransform, "orientation", DMX_QUATERNION, pSet->name );
+	DmxElement *cp = bPos ? FindOrCreateChannel( nShot, pTransform, "position", DMX_VECTOR3, pSet->name ) : NULL;
+	DmxElement *cr = bRot ? FindOrCreateChannel( nShot, pTransform, "orientation", DMX_QUATERNION, pSet->name ) : NULL;
 	c->SetElem( "positionChannel", cp );
 	c->SetElem( "orientationChannel", cr );
-	cp->SetElem( "fromElement", c );
-	cp->SetStr( "fromAttribute", "valuePosition" );
-	cr->SetElem( "fromElement", c );
-	cr->SetStr( "fromAttribute", "valueOrientation" );
-	pSet->Append( "controls", c );
-	pGroup->Append( "controls", c );
+	if ( cp )
+	{
+		cp->SetElem( "fromElement", c );
+		cp->SetStr( "fromAttribute", "valuePosition" );
+	}
+	if ( cr )
+	{
+		cr->SetElem( "fromElement", c );
+		cr->SetStr( "fromAttribute", "valueOrientation" );
+	}
+	Append( pSet, "controls", c );
+	Append( pGroup, "controls", c );
+	return c;
 }
 
 void Session::AddValueControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, float flDefault,
@@ -548,11 +550,26 @@ void Session::AddValueControl( int nShot, DmxElement *pGroup, DmxElement *pSet, 
 		l->SetStr( "fromAttribute", "value" );
 		c->SetElem( "channel", l );
 	}
-	pSet->Append( "controls", c );
-	pGroup->Append( "controls", c );
+	Append( pSet, "controls", c );
+	Append( pGroup, "controls", c );
 }
 
 // Sliders always go from 0 to 1. SFM turns that into real units with an expression.
+static DmxElement *CreateConnection( DmxDocument &doc, const std::string &name, DmxElement *pFrom, const char *pszFrom, DmxElement *pTo, const char *pszTo )
+{
+	DmxElement *conn = doc.Create( "DmeConnectionOperator", name );
+	DmxElement *in = doc.Create( "DmeAttributeReference", "" ), *out = doc.Create( "DmeAttributeReference", "" );
+	in->SetElem( "element", pFrom );
+	in->SetStr( "attributeName", pszFrom );
+	in->SetInt( "attributeIndex", 0 );
+	out->SetElem( "element", pTo );
+	out->SetStr( "attributeName", pszTo );
+	out->SetInt( "attributeIndex", 0 );
+	conn->SetElem( "input", in );
+	conn->Append( "outputs", out );
+	return conn;
+}
+
 void Session::AddScaledControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTarget,
 	const char *pszAttr, float flLow, float flHigh )
 {
@@ -567,19 +584,8 @@ void Session::AddScaledControl( int nShot, DmxElement *pGroup, DmxElement *pSet,
 	expr->SetFloat( "lo", flLow );
 	expr->SetFloat( "hi", flHigh );
 
-	DmxElement *conn = doc.Create( "DmeConnectionOperator", name + "_connection" );
-	DmxElement *in = doc.Create( "DmeAttributeReference", "" ), *out = doc.Create( "DmeAttributeReference", "" );
-	in->SetElem( "element", expr );
-	in->SetStr( "attributeName", "result" );
-	in->SetInt( "attributeIndex", 0 );
-	out->SetElem( "element", pTarget );
-	out->SetStr( "attributeName", pszAttr );
-	out->SetInt( "attributeIndex", 0 );
-	conn->SetElem( "input", in );
-	conn->Append( "outputs", out );
-
 	pSet->Append( "operators", expr );
-	pSet->Append( "operators", conn );
+	pSet->Append( "operators", CreateConnection( doc, name + "_connection", expr, "result", pTarget, pszAttr ) );
 	AddValueControl( nShot, pGroup, pSet, name, flNow, expr, "value", NULL );
 }
 
@@ -607,6 +613,8 @@ static ControlGroup ReadGroup( const DmxElement *g, std::set<const DmxElement *>
 {
 	ControlGroup out;
 	out.name = g->name;
+	out.element = const_cast<DmxElement *>( g );
+	out.visible = g->Bool( "visible", true );
 	if ( nDepth > 32 )
 		return out;
 	const std::vector<DmxElement *> &controls = g->Elems( "controls" );
@@ -642,6 +650,8 @@ std::vector<AnimSet> Session::AnimSets( int nShot ) const
 		if ( !sets[i] )
 			continue;
 		AnimSet a;
+		a.root.element = NULL;
+		a.root.visible = true;
 		a.element = sets[i];
 		a.name = sets[i]->name;
 		static const char *targets[] = { "gameModel", "camera", "light", "particleSystem" };
@@ -657,6 +667,7 @@ std::vector<AnimSet> Session::AnimSets( int nShot ) const
 		loose.name = "Other";
 		loose.Array( "controls", DMX_ELEMENT )->elems = sets[i]->Elems( "controls" );
 		ControlGroup rest = ReadGroup( &loose, seen, 0 );
+		rest.element = NULL;
 		if ( !rest.controls.empty() )
 		{
 			if ( root )
@@ -682,7 +693,7 @@ static DmxElement *ChildGroup( DmxDocument &doc, DmxElement *pParent, const std:
 	return g;
 }
 
-static std::string Lower( std::string s )
+std::string Lower( std::string s )
 {
 	for ( size_t i = 0; i < s.size(); ++i )
 		s[i] = s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i];
@@ -690,35 +701,26 @@ static std::string Lower( std::string s )
 }
 
 // Sorts the usual biped bones into the groups animators expect; other skeletons end up in "Bones"
-static const char *BoneGroup( const std::string &boneName )
+// The groups SFM sorts bones into. Rig scripts hide and move them by these names.
+static DmxElement *BoneGroup( DmxDocument &doc, DmxElement *pRoot, const std::string &boneName )
 {
 	std::string s = Lower( boneName );
 	bool bLeft = s.size() > 2 && ( s.compare( s.size() - 2, 2, "_l" ) == 0 || s.find( "_l_" ) != std::string::npos || s.find( " l " ) != std::string::npos );
-	static const char *fingers[] = { "thumb", "index", "middle", "ring", "pinky", "finger" };
-	for ( size_t i = 0; i < sizeof( fingers ) / sizeof( fingers[0] ); ++i )
+	static const struct { const char *part, *group; } parts[] =
 	{
-		if ( s.find( fingers[i] ) != std::string::npos )
-			return bLeft ? "Fingers L" : "Fingers R";
-	}
-	static const char *arms[] = { "collar", "clavicle", "upperarm", "lowerarm", "forearm", "hand" };
-	for ( size_t i = 0; i < sizeof( arms ) / sizeof( arms[0] ); ++i )
+		{ "thumb", "Fingers" }, { "index", "Fingers" }, { "middle", "Fingers" }, { "ring", "Fingers" }, { "pinky", "Fingers" }, { "finger", "Fingers" },
+		{ "collar", "Arms" }, { "clavicle", "Arms" }, { "upperarm", "Arms" }, { "lowerarm", "Arms" }, { "forearm", "Arms" }, { "hand", "Arms" },
+		{ "hip_", "Legs" }, { "thigh", "Legs" }, { "knee", "Legs" }, { "calf", "Legs" }, { "foot", "Legs" }, { "toe", "Legs" },
+		{ "pelvis", "Body" }, { "spine", "Body" }, { "neck", "Body" }, { "head", "Body" }, { "root", "Body" },
+	};
+	for ( size_t i = 0; i < sizeof( parts ) / sizeof( parts[0] ); ++i )
 	{
-		if ( s.find( arms[i] ) != std::string::npos )
-			return bLeft ? "Arm L" : "Arm R";
+		if ( s.find( parts[i].part ) == std::string::npos )
+			continue;
+		DmxElement *g = ChildGroup( doc, pRoot, parts[i].group );
+		return i < 6 ? ChildGroup( doc, g, bLeft ? "LeftFingers" : "RightFingers" ) : g;
 	}
-	static const char *legs[] = { "hip_", "thigh", "knee", "calf", "foot", "toe" };
-	for ( size_t i = 0; i < sizeof( legs ) / sizeof( legs[0] ); ++i )
-	{
-		if ( s.find( legs[i] ) != std::string::npos )
-			return bLeft ? "Leg L" : "Leg R";
-	}
-	static const char *body[] = { "pelvis", "spine", "neck", "head", "root" };
-	for ( size_t i = 0; i < sizeof( body ) / sizeof( body[0] ); ++i )
-	{
-		if ( s.find( body[i] ) != std::string::npos )
-			return "Body";
-	}
-	return "Bones";
+	return ChildGroup( doc, pRoot, "Other" );
 }
 
 static std::string FileName( std::string name )
@@ -767,19 +769,19 @@ static DmxElement *SceneGroup( DmxDocument &doc, DmxElement *pShot, const char *
 	return pNew = CreateDag( doc, "DmeDag", pszName, Transform() );
 }
 
-#define PLACE_IN_SCENE( group, object ) \
-	do { \
-		DmxElement *pShotClip = m_shots[ nShot ].clip, *pNewGroup; \
-		if ( !pShotClip->Elem( "scene" ) ) \
-		{ \
-			Touch( pShotClip->Get( "scene", DMX_ELEMENT ) ); \
-			pShotClip->SetElem( "scene", CreateDag( doc, "DmeDag", "scene", Transform() ) ); \
-		} \
-		DmxElement *pSceneGroup = SceneGroup( doc, pShotClip, group, pNewGroup ); \
-		if ( pNewGroup ) \
-			Append( pShotClip->Elem( "scene" ), "children", pNewGroup ); \
-		Append( pSceneGroup, "children", object ); \
-	} while ( 0 )
+void Session::PlaceInScene( int nShot, const char *pszGroup, DmxElement *pObject )
+{
+	DmxElement *pShot = m_shots[ nShot ].clip, *pNewGroup;
+	if ( !pShot->Elem( "scene" ) )
+	{
+		Touch( pShot->Get( "scene", DMX_ELEMENT ) );
+		pShot->SetElem( "scene", CreateDag( doc, "DmeDag", "scene", Transform() ) );
+	}
+	DmxElement *pGroup = SceneGroup( doc, pShot, pszGroup, pNewGroup );
+	if ( pNewGroup )
+		Append( pShot->Elem( "scene" ), "children", pNewGroup );
+	Append( pGroup, "children", pObject );
+}
 
 DmxElement *Session::AddModel( int nShot, const std::string &modelName, const std::vector<BoneState> &bones, const std::vector<FlexInfo> &flexes )
 {
@@ -797,7 +799,7 @@ DmxElement *Session::AddModel( int nShot, const std::string &modelName, const st
 	m->Array( "flexWeights", DMX_FLOAT );
 	m->Array( "globalFlexControllers", DMX_ELEMENT );
 	m->Array( "bones", DMX_ELEMENT );
-	PLACE_IN_SCENE( "Models", m );
+	PlaceInScene( nShot, "Models", m );
 
 	DmxElement *set = CreateAnimSet( nShot, name, "gameModel", m );
 	DmxElement *root = set->Elem( "rootControlGroup" );
@@ -835,11 +837,51 @@ DmxElement *Session::AddModel( int nShot, const std::string &modelName, const st
 		snprintf( sz, sizeof( sz ), "bone %d (%s)", (int)i, bones[i].name.c_str() );
 		DmxElement *t = CreateTransform( doc, sz, bones[i].local );
 		m->Append( "bones", t );
-		AddTransformControl( nShot, ChildGroup( doc, root, BoneGroup( bones[i].name ) ), set, bones[i].name, t );
+		AddTransformControl( nShot, BoneGroup( doc, root, bones[i].name ), set, bones[i].name, t );
+	}
+
+	// The same transforms once more as a tree, which is how rigs find the bones
+	std::vector<DmxElement *> dags( bones.size() );
+	for ( size_t i = 0; i < bones.size(); ++i )
+	{
+		dags[i] = CreateDag( doc, "DmeDag", bones[i].name, Transform() );
+		dags[i]->SetElem( "transform", m->Elems( "bones" )[i] );
+	}
+	for ( size_t i = 0; i < bones.size(); ++i )
+	{
+		int nParent = bones[i].parent;
+		( nParent >= 0 && nParent < (int)i ? dags[ nParent ] : m )->Append( "children", dags[i] );
 	}
 	Attach();
 	EndUndo();
 	return m;
+}
+
+void Session::AddLightControls( int nShot, DmxElement *set, DmxElement *l )
+{
+	DmxElement *root = ChildGroup( doc, set->Elem( "rootControlGroup" ), "all" );
+	static const struct { const char *name; float lo, hi; } sliders[] =
+	{
+		{ "intensity", 0.0f, 5000.0f }, { "horizontalFOV", 1.0f, 150.0f }, { "verticalFOV", 1.0f, 150.0f }, { "minDistance", 1.0f, 500.0f },
+		{ "maxDistance", 1.0f, 5000.0f }, { "quadraticAttenuation", 0.0f, 10000.0f }, { "shadowFilterSize", 0.0f, 20.0f },
+	};
+	for ( size_t i = 0; i < sizeof( sliders ) / sizeof( sliders[0] ); ++i )
+		AddScaledControl( nShot, root, set, sliders[i].name, l, sliders[i].name, sliders[i].lo, sliders[i].hi );
+
+	// Three sliders make the color
+	DmxElement *pack = doc.Create( "DmePackColorOperator", "color_pack" );
+	const DmxAttr *now = l->Find( "color" );
+	int rgb[3] = { 255, 255, 255 };
+	for ( int i = 0; i < 3 && now && now->type == DMX_COLOR; ++i )
+		rgb[i] = now->ints[i];
+	pack->SetColor( "color", rgb[0], rgb[1], rgb[2], 255 );
+	pack->SetFloat( "alpha", 1.0f );
+	set->Append( "operators", pack );
+	static const char *channels[] = { "red", "green", "blue" };
+	for ( int i = 0; i < 3; ++i )
+		AddValueControl( nShot, root, set, std::string( "color_" ) + channels[i], rgb[i] / 255.0f, pack, channels[i], NULL );
+	set->Append( "operators", CreateConnection( doc, "color_connection", pack, "color", l, "color" ) );
+	AddTransformControl( nShot, root, set, "transform", l->Elem( "transform" ) );
 }
 
 DmxElement *Session::AddLight( int nShot, const std::string &baseName )
@@ -864,18 +906,9 @@ DmxElement *Session::AddLight( int nShot, const std::string &baseName )
 	l->SetFloat( "shadowFilterSize", 3.0f );
 	l->SetFloat( "shadowAtten", 0.0f );
 	l->SetStr( "texture", "effects/flashlight001" );
-	PLACE_IN_SCENE( "Lights", l );
+	PlaceInScene( nShot, "Lights", l );
 
-	DmxElement *set = CreateAnimSet( nShot, name, "light", l );
-	DmxElement *root = set->Elem( "rootControlGroup" );
-	AddTransformControl( nShot, root, set, "transform", l->Elem( "transform" ) );
-	AddScaledControl( nShot, root, set, "intensity", l, "intensity", 0.0f, 5000.0f );
-	AddScaledControl( nShot, root, set, "horizontalFOV", l, "horizontalFOV", 1.0f, 150.0f );
-	AddScaledControl( nShot, root, set, "verticalFOV", l, "verticalFOV", 1.0f, 150.0f );
-	AddScaledControl( nShot, root, set, "minDistance", l, "minDistance", 1.0f, 500.0f );
-	AddScaledControl( nShot, root, set, "maxDistance", l, "maxDistance", 1.0f, 5000.0f );
-	AddScaledControl( nShot, root, set, "quadraticAttenuation", l, "quadraticAttenuation", 0.0f, 10000.0f );
-	AddScaledControl( nShot, root, set, "shadowFilterSize", l, "shadowFilterSize", 0.0f, 20.0f );
+	AddLightControls( nShot, CreateAnimSet( nShot, name, "light", l ), l );
 	Attach();
 	EndUndo();
 	return l;
@@ -895,13 +928,23 @@ DmxElement *Session::AddCamera( int nShot, const std::string &baseName )
 	c->SetFloat( "aperture", 0.2f );
 	c->SetFloat( "shutterSpeed", 1.0f / 48.0f );
 	c->SetFloat( "toneMapScale", 1.0f );
-	c->SetFloat( "bloomScale", 0.0f );
-	PLACE_IN_SCENE( "Cameras", c );
+	c->SetFloat( "bloomScale", 0.28f );
+	c->SetFloat( "SSAOBias", 0.0005f );
+	c->SetFloat( "SSAOStrength", 1.0f );
+	c->SetFloat( "SSAORadius", 15.0f );
+	PlaceInScene( nShot, "Cameras", c );
 
 	DmxElement *set = CreateAnimSet( nShot, name, "camera", c );
-	DmxElement *root = set->Elem( "rootControlGroup" );
-	AddTransformControl( nShot, root, set, "transform", c->Elem( "transform" ) );
+	DmxElement *root = ChildGroup( doc, set->Elem( "rootControlGroup" ), "all" );
 	AddScaledControl( nShot, root, set, "fieldOfView", c, "fieldOfView", 5.0f, 110.0f );
+	AddScaledControl( nShot, root, set, "focalDistance", c, "focalDistance", 1.0f, 1000.0f );
+	AddScaledControl( nShot, root, set, "aperture", c, "aperture", 0.0f, 10.0f );
+	AddScaledControl( nShot, root, set, "toneMapScale", c, "toneMapScale", 0.0f, 4.0f );
+	AddScaledControl( nShot, root, set, "bloomScale", c, "bloomScale", 0.0f, 4.0f );
+	AddScaledControl( nShot, root, set, "SSAOBias", c, "SSAOBias", 0.0f, 0.005f );
+	AddScaledControl( nShot, root, set, "SSAOStrength", c, "SSAOStrength", 0.0f, 10.0f );
+	AddScaledControl( nShot, root, set, "SSAORadius", c, "SSAORadius", 0.0f, 60.0f );
+	AddTransformControl( nShot, root, set, "transform", c->Elem( "transform" ) );
 	Attach();
 	EndUndo();
 	return c;
@@ -933,7 +976,7 @@ bool Session::SetShotCamera( int nShot, DmxElement *pCamera )
 	return true;
 }
 
-static void RemoveFromTree( Session &s, DmxElement *pDag, const DmxElement *e, int nDepth )
+void RemoveFromTree( Session &s, DmxElement *pDag, const DmxElement *e, int nDepth )
 {
 	DmxAttr *children = pDag ? pDag->Find( "children" ) : NULL;
 	if ( !children || nDepth > 256 )

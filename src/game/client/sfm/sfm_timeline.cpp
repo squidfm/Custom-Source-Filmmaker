@@ -76,7 +76,7 @@ CSFMTimeline::CSFMTimeline() : BaseClass( "Timeline", "Timeline" ), m_flStart( 0
 	m_pModes[0] = new CSFMButton( this, ICON_CLIPS, "", "mode clip", "Clip editor (F2): edits change the whole shot" );
 	m_pModes[1] = new CSFMButton( this, ICON_MOTION, "", "mode motion", "Motion editor (F3): edits change the selected time" );
 	m_pModes[2] = new CSFMButton( this, ICON_GRAPH, "", "mode graph", "Graph editor (F4): edits set a key at the playhead" );
-	m_pBlade = new CSFMButton( this, ICON_BLADE, "", "split", "Split the shot at the playhead (Ctrl+B)" );
+	m_pBlade = new CSFMButton( this, ICON_BLADE, "", "split", "Split the shot at the playhead (B)" );
 	m_pKey = new CSFMButton( this, ICON_KEY, "", "addkey", "Add a key at the playhead (M)" );
 	m_pCurveModes[0] = new CSFMButton( this, ICON_LINEAR, "", "curve 0", "Selected keys: straight lines" );
 	m_pCurveModes[1] = new CSFMButton( this, ICON_SPLINE, "", "curve 1", "Selected keys: smooth" );
@@ -191,6 +191,8 @@ void CSFMTimeline::UpdateCurves()
 		std::vector<sfm::Curve> c = SFM()->GetSession().Curves( nShot, controls[i] );
 		for ( size_t k = 0; k < c.size(); ++k )
 		{
+			if ( !SFMEd()->ShowsCurve( c[k] ) )
+				continue;
 			if ( !controls[i].isTransform )
 				c[k].name = controls[i].name + ( controls[i].stereo ? " " + c[k].name : "" );
 			else if ( controls.size() > 1 )
@@ -857,8 +859,8 @@ void CSFMTimeline::OnKeyCodeTyped( KeyCode code )
 	int nShot = SFMEd()->Shot();
 	if ( code == KEY_F )
 		FrameAll();
-	else if ( code == KEY_M && SFMEd()->mode == MODE_GRAPH )
-		OnCommand( "addkey" );
+	else if ( code == KEY_M && SFMEd()->mode == MODE_GRAPH && !m_Shown.empty() )
+		OnCommand( "addkey" );		// only the lines picked in the list
 	else if ( code == KEY_DELETE && SFMEd()->mode == MODE_GRAPH && nShot >= 0 )
 	{
 		// Never falls through to deleting the object: the graph is what has the focus

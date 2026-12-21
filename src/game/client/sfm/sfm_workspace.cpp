@@ -245,6 +245,11 @@ void SFM_DrawIcon( SFMIcon_t icon, int x, int y, int size, Color color )
 		Triangle( PX( 3 ), PY( 5 ), PX( 6 ), PY( 11 ), -1 );
 		Triangle( PX( 10 ), PY( 5 ), PX( 13 ), PY( 11 ), 1 );
 		break;
+	case ICON_EYE:
+		Arc( PX( 8 ), PY( 13 ), 8 * s, 215, 325 );
+		Arc( PX( 8 ), PY( 3 ), 8 * s, 35, 145 );
+		Rect( PX( 6 ), PY( 6 ), PX( 10 ), PY( 10 ) );
+		break;
 	case ICON_BLADE:
 		Rect( PX( 7 ), PY( 1 ), PX( 9 ), PY( 15 ) );
 		surface()->DrawOutlinedRect( x + (int)( 1 * s ), y + (int)( 5 * s ), x + (int)( 6 * s ), y + (int)( 11 * s ) );
@@ -473,6 +478,20 @@ public:
 
 	MESSAGE_FUNC_CHARPTR( OnFileSelected, "FileSelected", fullpath )
 	{
+		if ( !m_szImportTo.empty() )
+		{
+			const std::vector<sfm::AnimSet> &sets = SFMEd()->AnimSets();
+			for ( size_t i = 0; i < sets.size(); ++i )
+			{
+				if ( sets[i].name == m_szImportTo && sets[i].target )
+				{
+					SFM()->ImportAnimation( sets[i].target, fullpath );
+					break;
+				}
+			}
+			m_szImportTo.clear();
+			return;
+		}
 		if ( m_bOpening )
 			SFM()->Open( fullpath );
 		else if ( SFM()->Save( fullpath ) && m_szAfterSave[0] )
@@ -498,9 +517,15 @@ private:
 	int			m_nDragSplit;
 	HFont		m_hFont;
 	bool		m_bOpening;
+	std::string	m_szImportTo;		// the file dialog is open for an animation for this
 	char		m_szAfterSave[16];
 	float		m_flFrameTime;
 };
+
+// For sfm_window.cpp, which can't include any of this
+void SFM_EngineCommand( const char *pszCommand )	{ engine->ClientCmd_Unrestricted( pszCommand ); }
+void SFM_PictureSize( int &w, int &h )				{ engine->GetScreenSize( w, h ); }
+bool SFM_MayResize()								{ return !SFM()->IsRendering(); }
 
 static CSFMWorkspace *s_pWorkspace;
 Panel *SFM_Workspace() { return s_pWorkspace; }
@@ -641,8 +666,10 @@ void CSFMWorkspace::BuildMenus()
 		{ NULL, "Delete selected object    Del", "delete" },
 		{ NULL, NULL, NULL },
 		{ NULL, "Add shot", "addshot" },
-		{ NULL, "Split shot at playhead     Ctrl+B", "split" },
+		{ NULL, "Split shot at playhead     B", "split" },
 		{ NULL, "Delete shot", "deleteshot" },
+		{ NULL, NULL, NULL },
+		{ NULL, "Add key for selection       M", "key" },
 		{ "  Windows  ", "Primary Viewport", "window 0" },
 		{ NULL, "Secondary Viewport", "window 1" },
 		{ NULL, "Animation Set Editor", "window 2" },
@@ -845,10 +872,16 @@ void CSFMWorkspace::OnThink()
 {
 	BaseClass::OnThink();
 	KeepOnTop();
+	SFM_UpdateWindow();
 	int w, h;
 	surface()->GetScreenSize( w, h );
 	if ( w != GetWide() || h != GetTall() )
 		InvalidateLayout();
+
+	// Shortcuts have to work no matter what was clicked last, also after a menu or dialog is gone
+	VPANEL focus = input()->GetFocus();
+	if ( !input()->GetAppModalSurface() && ( !focus || ( focus != GetVPanel() && !ipanel()->HasParent( focus, GetVPanel() ) ) || !ipanel()->IsFullyVisible( focus ) ) )
+		RequestFocus();
 
 	// This root is shown both at the menu and in a map, on top of either
 	VPANEL wanted = enginevgui->GetPanel( PANEL_TOOLS );
@@ -928,6 +961,9 @@ void CSFMWorkspace::OnKeyCodeTyped( KeyCode code )
 	case KEY_SPACE:		Command( "play" ); return;
 	case KEY_LEFT:		Command( bShift ? "shotfirst" : "frameback" ); return;
 	case KEY_RIGHT:		Command( bShift ? "shotlast" : "framenext" ); return;
+	case KEY_UP:		Command( "shotfirst" ); return;
+	case KEY_DOWN:		Command( "shotlast" ); return;
+	case KEY_M:			if ( !bCtrl ) Command( "key" ); return;
 	case KEY_HOME:		SFM()->SetTime( 0 ); return;
 	case KEY_END:		SFM()->SetTime( SFM()->GetSession().Duration() ); return;
 	case KEY_F2:		Command( "mode clip" ); return;
@@ -942,7 +978,12 @@ void CSFMWorkspace::OnKeyCodeTyped( KeyCode code )
 	case KEY_S:			if ( bCtrl ) Command( bShift ? "saveas" : "save" ); return;
 	case KEY_O:			if ( bCtrl ) Command( "open" ); return;
 	case KEY_N:			if ( bCtrl ) Command( "new" ); return;
-	case KEY_B:			if ( bCtrl ) Command( "split" ); return;
+	case KEY_B:
+		if ( bCtrl || SFMEd()->mode == MODE_CLIP )
+			Command( "split" );
+		else
+			SFM()->SetStatus( "B splits shots in the clip editor (F2)" );
+		return;
 	default:			BaseClass::OnKeyCodeTyped( code ); return;
 	}
 }
@@ -962,6 +1003,7 @@ bool CSFMWorkspace::ConfirmDiscard( const char *pszMessage )
 void CSFMWorkspace::FileDialog( bool bOpen )
 {
 	m_bOpening = bOpen;
+	m_szImportTo.clear();
 	g_pFullFileSystem->CreateDirHierarchy( "elements/sessions", "DEFAULT_WRITE_PATH" );
 	FileOpenDialog *pDialog = new FileOpenDialog( this, bOpen ? "Open session" : "Save session as", bOpen ? FOD_OPEN : FOD_SAVE, NULL );
 	pDialog->AddFilter( "*.dmx", "Sessions (*.dmx)", true );
@@ -1027,16 +1069,21 @@ void CSFMWorkspace::Command( const char *pszCommand )
 	{
 		QueryBox *pBox = new QueryBox( "Controls",
 			"In a viewport\n"
-			"   Click: select an object. Click it again: select one of its bones.\n"
+			"   Click: select an object. Click it again: select one of its bones, or a handle of its rig\n"
+			"   Right click: materials, animation, rig scripts and everything else for an object\n"
 			"   Drag: look around, with W A S D to fly, Z and X for up and down, Shift for faster\n"
-			"   Middle button: move sideways. Wheel: move forward, or change the speed while flying\n"
+			"   Wheel: field of view. With Ctrl: fly speed. Middle button: move sideways\n"
 			"   Q select, T move, R rotate\n\n"
+			"Animation set editor\n"
+			"   Eye: visible. Arrow: can be selected in a viewport. Box: locked where it is now\n"
+			"   Drag a transform onto another one to lock it to that\n\n"
 			"Playback\n"
-			"   Space: play. Left and right: one frame. With Shift: to the next cut\n\n"
+			"   Space: play. Left and right: one frame. Up and down: previous and next cut\n\n"
 			"Timeline\n"
-			"   F2 clip editor: a change applies to the whole shot\n"
+			"   M sets a key at the playhead for everything selected\n"
+			"   F2 clip editor: a change applies to the whole shot. B splits the shot at the playhead\n"
 			"   F3 motion editor: drag to select time, a change applies to the green part\n"
-			"   F4 graph editor: a change sets a key at the playhead. M adds a key, Del removes it\n"
+			"   F4 graph editor: a change sets a key at the playhead. Del removes selected keys\n"
 			"   Wheel: zoom. With Ctrl in the graph: zoom the values. F: show everything", this );
 		pBox->SetCancelButtonVisible( false );
 		pBox->SetOKButtonText( "Close" );
@@ -1115,6 +1162,57 @@ void CSFMWorkspace::Command( const char *pszCommand )
 		else
 			p->SetStatus( "A session needs at least one shot" );
 	}
+	else if ( !V_stricmp( c, "key" ) )
+	{
+		if ( pEditor->AddKeys() )
+			ShowPage( PAGE_TIMELINE );
+	}
+	else if ( !V_stricmp( c, "sequences" ) )
+		SFM_OpenDialog( DIALOG_SEQUENCES );
+	else if ( !V_stricmp( c, "script" ) )
+		p->RunScript( args.ArgC() > 1 ? pszCommand + 7 : "" );
+	else if ( !V_stricmp( c, "materials" ) || !V_stricmp( c, "nomaterials" ) || !V_stricmp( c, "importanim" ) || !V_stricmp( c, "viewelement" ) ||
+			  !V_stricmp( c, "detachrig" ) || !V_stricmp( c, "lookthrough" ) )
+	{
+		const sfm::AnimSet *pSet = pEditor->SelectedSet();
+		if ( !pSet || !pSet->target )
+			p->SetStatus( "Select an object first" );
+		else if ( !V_stricmp( c, "materials" ) )
+		{
+			if ( p->AddOverrideMaterials( pSet->target ) )
+				SFM_ShowElement( pSet->target );
+		}
+		else if ( !V_stricmp( c, "nomaterials" ) )
+		{
+			s.RemoveOverrideMaterials( nShot, pSet->target );
+			p->Changed();
+			p->SetStatus( "%s has its own materials again", pSet->name.c_str() );
+		}
+		else if ( !V_stricmp( c, "viewelement" ) )
+			SFM_ShowElement( pSet->target );
+		else if ( !V_stricmp( c, "detachrig" ) )
+		{
+			std::string name = pSet->name;
+			s.SetBakeRate( pEditor->fps );
+			s.RemoveRig( nShot, pSet->element );
+			pEditor->SelectSet( pSet->element );
+			p->Changed();
+			p->SetStatus( "Detached the rig of %s, its movement is animation of the bones now", name.c_str() );
+		}
+		else if ( !V_stricmp( c, "lookthrough" ) )
+		{
+			pEditor->viewports[0].mode = CAMERA_OTHER;
+			pEditor->viewports[0].camera = pSet->target->name;
+		}
+		else
+		{
+			FileOpenDialog *pDialog = new FileOpenDialog( this, "Import animation", FOD_OPEN, NULL );
+			pDialog->AddFilter( "*.dmx;*.smd", "Animations (*.dmx, *.smd)", true );
+			pDialog->AddActionSignalTarget( this );
+			m_szImportTo = pSet->name;
+			pDialog->DoModal( false );
+		}
+	}
 	else if ( !V_stricmp( c, "delete" ) )
 	{
 		const sfm::AnimSet *pSet = pEditor->SelectedSet();
@@ -1146,6 +1244,55 @@ void CSFMWorkspace::Command( const char *pszCommand )
 	}
 	else
 		Warning( "Unknown filmmaker command \"%s\"\n", pszCommand );
+}
+
+//-----------------------------------------------------------------------------
+// The menu of an object, in the viewports and in the animation set editor
+//-----------------------------------------------------------------------------
+void SFM_ShowObjectMenu( bool bObject )
+{
+	Panel *pTo = SFM_Workspace();
+	Menu *pMenu = new Menu( pTo, "ObjectMenu" );
+	const sfm::AnimSet *pSet = bObject ? SFMEd()->SelectedSet() : NULL;
+	#define ITEM( menu, text, command ) menu->AddMenuItem( text, new KeyValues( "Command", "command", command ), pTo )
+	if ( pSet && pSet->target )
+	{
+		if ( pSet->target->type == "DmeGameModel" )
+		{
+			if ( pSet->target->Elems( "materials" ).empty() )
+				ITEM( pMenu, "Add override materials", "materials" );
+			else
+				ITEM( pMenu, "Remove override materials", "nomaterials" );
+			ITEM( pMenu, "Import sequence...", "sequences" );
+			ITEM( pMenu, "Import animation...", "importanim" );
+		}
+		else if ( pSet->target->type == "DmeCamera" )
+			ITEM( pMenu, "Look through in the primary viewport", "lookthrough" );
+
+		Menu *pScripts = new Menu( pMenu, "Scripts" );
+		const std::vector<std::string> &scripts = SFM()->Scripts();
+		for ( size_t i = 0; i < scripts.size(); ++i )
+			ITEM( pScripts, scripts[i].substr( 0, scripts[i].size() - 3 ).c_str(), ( "script " + scripts[i] ).c_str() );
+		if ( scripts.empty() )
+			ITEM( pScripts, "None found. Put .py files into mod_sfm/scripts/sfm/animset", "" );
+		pScripts->SetNumberOfVisibleItems( 30 );
+		pMenu->AddCascadingMenuItem( "Rig scripts", pTo, pScripts );
+		if ( SFM()->GetSession().RigOf( SFMEd()->Shot(), pSet->element ) )
+			ITEM( pMenu, "Detach rig", "detachrig" );
+		pMenu->AddSeparator();
+		ITEM( pMenu, "View in Element Viewer", "viewelement" );
+		pMenu->AddSeparator();
+	}
+	ITEM( pMenu, "Add model...", "addmodel" );
+	ITEM( pMenu, "Add camera", "addcamera" );
+	ITEM( pMenu, "Add light", "addlight" );
+	if ( pSet )
+	{
+		pMenu->AddSeparator();
+		ITEM( pMenu, "Delete", "delete" );
+	}
+	#undef ITEM
+	SFM_ShowMenu( pMenu );
 }
 
 //-----------------------------------------------------------------------------

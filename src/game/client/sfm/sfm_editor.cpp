@@ -30,7 +30,7 @@ Transform FromView( const Vector &origin, const QAngle &angles )
 }
 
 CSFMEditor::CSFMEditor() : mode( MODE_CLIP ), tool( TOOL_SELECT ), snapFrames( true ), showBones( false ), fps( 24.0f ),
-	hasSelection( false ), balance( 0.0f ), m_nSetsRevision( -1 ), m_nSetsShot( -1 ), m_nControlsRevision( -1 ), m_nSelection( 0 )
+	hasSelection( false ), balance( 0.0f ), m_nSetsRevision( -1 ), m_nSetsShot( -1 ), m_nControlsRevision( -1 ), m_nSelection( 0 ), m_nComponent( -1 )
 {
 	selection.falloffIn = selection.holdIn = selection.holdOut = selection.falloffOut = 0;
 	for ( int i = 0; i < SFM_MAX_VIEWS; ++i )
@@ -129,6 +129,7 @@ void CSFMEditor::SelectNothing()
 	m_SelectedSet.clear();
 	m_SelectedControls.clear();
 	m_nControlsRevision = -1;
+	m_nComponent = -1;
 	++m_nSelection;
 }
 
@@ -181,6 +182,70 @@ bool CSFMEditor::SelectByTarget( const DmxElement *pTarget, const char *pszContr
 		return true;
 	}
 	return false;
+}
+
+bool CSFMEditor::ShowsCurve( const Curve &c ) const
+{
+	if ( m_nComponent < 0 )
+		return true;
+	if ( m_nComponent >= 6 )
+		return c.isRotation == ( m_nComponent == 7 );
+	return c.isRotation == ( m_nComponent >= 3 ) && c.component == m_nComponent % 3;
+}
+
+bool CSFMEditor::IsSelectable( const DmxElement *pGroup ) { return !pGroup || pGroup->Bool( "selectable", true ); }
+
+static void CollectPickable( const ControlGroup &g, std::vector<Control> &out )
+{
+	if ( !g.visible || !CSFMEditor::IsSelectable( g.element ) )
+		return;
+	out.insert( out.end(), g.controls.begin(), g.controls.end() );
+	for ( size_t i = 0; i < g.children.size(); ++i )
+		CollectPickable( g.children[i], out );
+}
+void CSFMEditor::PickableControls( const AnimSet &set, std::vector<Control> &out )
+{
+	out.clear();
+	if ( !set.target || set.target->Bool( "visible", true ) )
+		CollectPickable( set.root, out );
+}
+
+bool CSFMEditor::AddKeys()
+{
+	int nShot = Shot(), nCurves = 0;
+	std::vector<Control> controls = Controls();
+	if ( nShot < 0 || controls.empty() )
+	{
+		SFM()->SetStatus( "Select something first, then M sets keys for it" );
+		return false;
+	}
+	Session &s = SFM()->GetSession();
+	s.BeginUndo( "Add key" );
+	for ( size_t i = 0; i < controls.size(); ++i )
+	{
+		std::vector<Curve> curves = s.Curves( nShot, controls[i] );
+		for ( size_t c = 0; c < curves.size(); ++c )
+		{
+			if ( ShowsCurve( curves[c] ) && s.AddKey( nShot, curves[c], SFM()->GetTime() ) >= 0 )
+				++nCurves;
+		}
+	}
+	s.EndUndo();
+	SFM()->Changed();
+	if ( !nCurves )
+	{
+		SFM()->SetStatus( "There is nothing here that could have keys" );
+		return false;
+	}
+	// From here on moving things sets keys too, and the keys can be seen
+	mode = MODE_GRAPH;
+	char szTime[32];
+	V_sprintf_safe( szTime, "%.3f", TimeToSeconds( SFM()->GetTime() ) );
+	if ( controls.size() == 1 )
+		SFM()->SetStatus( "Key for %s at %s", controls[0].name.c_str(), szTime );
+	else
+		SFM()->SetStatus( "Keys for %d controls at %s", (int)controls.size(), szTime );
+	return true;
 }
 
 int CSFMEditor::Snap( int nTime ) const
@@ -271,6 +336,9 @@ bool CSFMEditor::GetViewportCamera( int nViewport, SFMView_t &view )
 	view.y = v.y;
 	view.w = v.w;
 	view.h = v.h;
+	view.toneMap = 1.0f;
+	view.bloom = 0.28f;
+	view.shiftX = view.shiftY = 0.0f;
 	DmxElement *pCamera = ViewportCamera( nViewport );
 	Transform world;
 	if ( pCamera && SFM()->GetSession().WorldTransform( pCamera, world ) )
@@ -278,6 +346,8 @@ bool CSFMEditor::GetViewportCamera( int nViewport, SFMView_t &view )
 		view.origin = ToVector( world.pos );
 		view.angles = ToAngles( world.rot );
 		view.fov = clamp( pCamera->Float( "fieldOfView", 60.0f ), 1.0f, 170.0f );
+		view.toneMap = clamp( pCamera->Float( "toneMapScale", 1.0f ), 0.001f, 100.0f );
+		view.bloom = clamp( pCamera->Float( "bloomScale", 0.28f ), 0.0f, 100.0f );
 		return true;
 	}
 	view.origin = v.workOrigin;
@@ -313,6 +383,27 @@ void CSFMEditor::MoveViewportCamera( int nViewport, const Vector &origin, const 
 				return;
 			}
 		}
+	}
+}
+
+void CSFMEditor::SetViewportFov( int nViewport, float flFov )
+{
+	flFov = clamp( flFov, 1.0f, 150.0f );
+	DmxElement *pCamera = ViewportCamera( nViewport );
+	int nShot = Shot();
+	Control c;
+	float flLow, flHigh;
+	if ( !pCamera )
+		viewports[ nViewport ].workFov = flFov;
+	else if ( nShot >= 0 && SFM()->GetSession().FindSlider( nShot, pCamera, "fieldOfView", c, flLow, flHigh ) )
+	{
+		float f = clamp( ( flFov - flLow ) / ( flHigh - flLow ), 0.0f, 1.0f );
+		SetSlider( c, &f );
+	}
+	else if ( nShot >= 0 )
+	{
+		SFM()->GetSession().KeyFloat( nShot, pCamera, "fieldOfView", SFM()->GetTime(), flFov );
+		SFM()->Changed();
 	}
 }
 

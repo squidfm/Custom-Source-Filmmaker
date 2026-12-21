@@ -11,6 +11,7 @@
 #include "dmx.h"
 
 #include <map>
+#include <set>
 #include <utility>
 
 namespace sfm
@@ -56,7 +57,24 @@ struct BoneState
 {
 	std::string	name;			// empty when the session doesn't say
 	Transform	local;			// relative to the parent bone
+	int			parent;			// index, -1 for the root. Only used when adding a model.
+	BoneState() : parent( -1 ) {}
 };
+
+// What a session doesn't store about a model but rigs need. The engine side provides it.
+struct ModelInfo
+{
+	struct Attachment { std::string name; int bone; Transform local; };
+	std::vector<std::string>	bones;
+	std::vector<int>			parents;
+	std::vector<Transform>		bind;			// reference pose, relative to the parent
+	std::vector<Attachment>		attachments;
+	struct BodyPart { std::string name; int base, count; };
+	std::vector<BodyPart>		bodyParts;
+	int							skins;
+	ModelInfo() : skins( 1 ) {}
+};
+typedef bool ( *ModelInfoFn )( const std::string &modelName, ModelInfo &info );
 
 struct ModelState
 {
@@ -94,6 +112,9 @@ struct CameraState
 	Transform	world;
 	float		fov;
 	float		zNear, zFar;
+	float		focalDistance, aperture;		// units; the aperture is the lens' radius
+	float		toneMapScale, bloomScale;
+	float		ssaoBias, ssaoStrength, ssaoRadius;
 };
 
 struct SoundCue
@@ -119,6 +140,8 @@ struct Control
 struct ControlGroup
 {
 	std::string					name;
+	DmxElement					*element;
+	bool						visible;	// rigs hide the groups they replace
 	std::vector<Control>		controls;
 	std::vector<ControlGroup>	children;
 };
@@ -172,6 +195,19 @@ struct FlexInfo
 	float		restValue;		// 0..1
 };
 
+// Animation from a file or a sequence of the model
+struct AnimClip
+{
+	std::vector<std::string>				bones;
+	std::vector<int>						times;		// from 0
+	std::vector< std::vector<Transform> >	poses;		// [time][bone], relative to the parent bone
+	bool	LoadSmd( const char *pText, size_t nSize, float flFps, std::string &error );
+	bool	LoadDmx( const void *pData, size_t nSize, std::string &error );
+	int		Duration() const { return times.empty() ? 0 : times.back(); }
+};
+
+enum ConstraintType { CONSTRAINT_POINT, CONSTRAINT_ORIENT, CONSTRAINT_PARENT, CONSTRAINT_AIM, CONSTRAINT_IK, CONSTRAINT_ROTATION, CONSTRAINT_COUNT };
+
 struct Shot
 {
 	DmxElement	*clip;
@@ -198,8 +234,13 @@ public:
 	const std::vector<SoundCue> &Sounds() const { return m_sounds; }
 	int			ShotAt( int nTime ) const;		// -1 between shots
 
-	// Where an object of the active shot is, as of the last Evaluate()
+	// Where an object, a rig handle or a bone of the active shot is, as of the last Evaluate().
+	// Takes the dag or its transform. Bones need the model info.
 	bool		WorldTransform( const DmxElement *pDag, Transform &world ) const;
+	bool		ParentTransform( const DmxElement *pDag, Transform &world ) const;		// what it is relative to
+
+	void		SetModelInfoSource( ModelInfoFn fn )	{ m_modelInfoFn = fn; m_modelInfos.clear(); }
+	const ModelInfo *GetModelInfo( const std::string &modelName ) const;		// NULL if unknown
 
 	// Runs all animation for this moment and refreshes everything below.
 	void		Evaluate( int nTime );
@@ -239,6 +280,9 @@ public:
 	bool		KeyTransform( int nShot, DmxElement *pTransform, int nTime, const Transform &t );
 	bool		KeyFloat( int nShot, DmxElement *pTarget, const char *pszAttr, int nTime, float fl );
 
+	bool		FindSlider( int nShot, const DmxElement *pTarget, const char *pszName, Control &c, float &flLow, float &flHigh ) const;
+	bool		SetSliderUnits( int nShot, const DmxElement *pTarget, const char *pszName, int nTime, float fl );
+
 	// Controls at the time of the last Evaluate(). nSide: 0 both (or left), 1 right.
 	float		ControlValue( const Control &c, int nSide = 0 ) const;
 	Transform	ControlTransform( const Control &c ) const;
@@ -259,6 +303,53 @@ public:
 	bool		RemoveKey( int nShot, const Curve &c, int nKey );
 	bool		SetKeyMode( int nShot, const Curve &c, int nKey, int nMode );
 
+	// Puts animation on a model's bones from nTime on, replacing what's there for that long.
+	// Bones are matched by name. Returns how many matched.
+	int			ImportAnimation( int nShot, DmxElement *pModel, int nTime, const AnimClip &clip );
+
+	// Material overrides, as SFM stores them: one DmeMaterial per material of the model.
+	// Attributes whose names start with $ replace the ones of the original.
+	bool		AddOverrideMaterials( int nShot, DmxElement *pModel, const std::vector<std::string> &materials );
+	bool		RemoveOverrideMaterials( int nShot, DmxElement *pModel );
+
+	//--------------------------------------------------------------------------
+	// Rigs. Everything below works on the live values: those of the last Evaluate(),
+	// as changed since. That's how rig scripts put a model into its reference pose
+	// without touching the animation.
+	//--------------------------------------------------------------------------
+	DmxElement	*FindDag( int nShot, DmxElement *pAnimSet, const std::string &name );
+	std::vector<DmxElement *> AnimSetDags( int nShot, DmxElement *pAnimSet );		// object, bones, rig handles
+	void		SetLiveWorld( DmxElement *pDag, const Transform &world, bool bPos, bool bRot );
+	void		SetReferencePose( const std::vector<DmxElement *> &dags );
+	DmxElement	*CreateRigHandle( int nShot, DmxElement *pAnimSet, const std::string &name, const Transform &world, bool bPosControl, bool bRotControl );
+	DmxElement	*AddConstraint( int nShot, DmxElement *pAnimSet, int nType, const std::vector<DmxElement *> &targets, DmxElement *pSlave,
+					DmxElement *pChainEnd, DmxElement *pPoleTarget, const Vec3 &pole, bool bKeepOffset, float flWeight, bool bControls );	// returns the last target
+	DmxElement	*AddRotationConstraint( const std::string &name );	// not part of anything yet
+	void		RemoveConstraints( int nShot, const std::vector<DmxElement *> &dags );
+	void		BakeDags( int nShot, const std::vector<DmxElement *> &dags );		// writes what constraints do into the animation
+	bool		Reparent( int nShot, DmxElement *pChild, DmxElement *pParent, bool bKeepLogs, bool bKeepWorld );	// bKeepLogs false: rests where it is now
+	void		SetDefaults( int nShot, const std::vector<DmxElement *> &dags );
+	DmxElement	*TransformControlOf( DmxElement *pAnimSet, const DmxElement *pDag ) const;
+	// Locks: something stays where it is, or keeps its place on something else. Bits: 1 position, 2 rotation.
+	int			LockState( int nShot, const DmxElement *pTransform ) const;
+	bool		Lock( int nShot, DmxElement *pAnimSet, DmxElement *pTransform, DmxElement *pToTransform, int nParts );	// pToTransform NULL: to the world
+	bool		Unlock( int nShot, DmxElement *pTransform, int nParts );		// keeps the movement as animation
+
+	DmxElement	*BeginRig( int nShot, DmxElement *pAnimSet, const std::string &name );	// NULL if there is one
+	void		AddToRig( int nShot, DmxElement *pAnimSet, DmxElement *pElement );
+	DmxElement	*RigOf( int nShot, const DmxElement *pAnimSet ) const;
+	bool		RemoveRig( int nShot, DmxElement *pAnimSet );		// the pose stays, as animation of the bones
+	void		SetBakeRate( float fps )		{ m_bakeStep = fps > 0 ? (int)( TIME_UNITS_PER_SECOND / fps + 0.5f ) : m_bakeStep; }
+
+	// Runs a Python script for SFM (Python 2 is fine) on an animation set. What it prints goes to pPrint.
+	// If it fails, everything it did is taken back.
+	typedef void ( *PrintFn )( void *pUser, const char *psz, size_t nLength );
+	bool		RunScript( int nShot, int nTime, DmxElement *pAnimSet, const std::vector<DmxElement *> &selected, const std::string &name,
+					const std::string &source, PrintFn pPrint, void *pUser );
+
+	void		AddFloatControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, float flDefault, DmxElement *pTarget, const char *pszAttr )
+					{ AddValueControl( nShot, pGroup, pSet, name, flDefault, pTarget, pszAttr, NULL ); }
+
 	// Everything between Begin and End is undone in one go. May be nested.
 	void		BeginUndo( const char *pszName );
 	void		EndUndo();
@@ -278,14 +369,28 @@ private:
 	Session( const Session & );
 	Session &operator=( const Session & );
 
+	friend class ScriptHost;
 	struct Playback;
 	struct Operator;
+	struct Constraint;
 	struct ShotProgram;
 
 	void		BuildProgram( int nShot );
 	void		RunOperator( const Operator &op );
 	void		GatherScene( const DmxElement *pDag, const Transform &parent, bool bVisible, int nDepth );
 	void		GatherModel( DmxElement *e, const Transform &world, bool bVisible );
+	bool		ReadConstraint( DmxElement *e, Operator &op );
+	void		RunConstraint( const Constraint &c );
+	void		IndexNodes( const DmxElement *pDag, const DmxElement *pParent, const std::set<const DmxElement *> *pBones, const DmxElement *pModel, int nDepth ) const;
+	void		EnsureNodes() const;
+	Transform	NodeWorld( const DmxElement *pTransform ) const;
+	DmxElement	*DagOf( int nShot, const DmxElement *pTransform );
+	void		EnsureBoneDags( int nShot, DmxElement *pModel );
+	void		PlaceInScene( int nShot, const char *pszGroup, DmxElement *pObject );
+	bool		SampleTimes( int nShot, const DmxElement *pAnimSet, std::vector<int> &times ) const;	// one if nothing moves
+	void		ReplaceKeys( int nShot, DmxElement *pTransform, bool bRotation, const std::vector<int> &times, const std::vector<float> &values );
+	void		WriteLocal( int nShot, DmxElement *pTransform, const std::vector<int> &times, const std::vector<Transform> &locals );
+	void		SaveLive( std::vector< std::pair<DmxElement *, Transform> > &live ) const;
 	void		NoteUnsupported( const std::string &what ) { ++m_unsupported[ what ]; }
 	void		AddSounds( DmxElement *pTrackGroup, const DmxElement *pShot, int nStart, int nEnd );
 	struct UndoEntry { std::string name; std::vector< std::pair<DmxAttr *, DmxAttr> > attrs; };
@@ -303,8 +408,9 @@ private:
 	DmxElement	*ControlChannel( int nShot, const Control &c, int nPart ) const;
 	bool		Paint( int nShot, DmxElement *pChannel, const TimeSelection &sel, const std::vector<float> &target, float flAmount, bool bOffset, int nPlayhead );
 	bool		Filter( int nShot, DmxElement *pChannel, const TimeSelection &sel, int nPreset, float flAmount );
+	void		AddLightControls( int nShot, DmxElement *pSet, DmxElement *pLight );
 	DmxElement	*CreateAnimSet( int nShot, const std::string &name, const char *pszTargetAttr, DmxElement *pTarget );
-	void		AddTransformControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTransform );
+	DmxElement	*AddTransformControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTransform, bool bPos = true, bool bRot = true );
 	void		AddValueControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, float flDefault,
 					DmxElement *pLeft, const char *pszAttr, DmxElement *pRight );
 	void		AddScaledControl( int nShot, DmxElement *pGroup, DmxElement *pSet, const std::string &name, DmxElement *pTarget,
@@ -327,7 +433,18 @@ private:
 	int							m_revision;
 	mutable std::map<const DmxElement *, DmxElement *> m_clips;		// channel -> clip, filled when needed
 	mutable int					m_clipsShot;
+	ModelInfoFn					m_modelInfoFn;
+	mutable std::map<std::string, std::pair<bool, ModelInfo> > m_modelInfos;
+	mutable std::map<const DmxElement *, const DmxElement *> m_parents;		// transform -> parent transform, of the active shot
+	mutable std::map<const DmxElement *, const DmxElement *> m_boneParents;	// the same for bones, as the model file has it
+	mutable std::map<const DmxElement *, std::vector< std::pair<const DmxElement *, const DmxElement *> > > m_attached;	// model -> dags on its bones, parent transforms
+	mutable int					m_parentsShot;
+	int							m_bakeStep;
 };
+
+std::string	ConvertPython2( const std::string &source );		// to what the interpreter understands
+Transform	ReadTransform( const DmxElement *pTransform );
+void		WriteTransform( DmxElement *pTransform, const Transform &t, bool bPos = true, bool bRot = true );
 
 //--------------------------------------------------------------------------
 // Expressions of DmeExpressionOperator, e.g. "lerp(value, lo, hi)"

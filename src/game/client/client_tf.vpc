@@ -1008,6 +1008,10 @@ $Project "Client (TF)"
 				"$SRCDIR\sfm\authoring.cpp" \
 				"$SRCDIR\sfm\editing.cpp" \
 				"$SRCDIR\sfm\vpk.cpp" \
+				"$SRCDIR\sfm\rig.cpp" \
+				"$SRCDIR\sfm\script.cpp" \
+				"$SRCDIR\sfm\anim_import.cpp" \
+				"$SRCDIR\game\client\sfm\sfm_window.cpp" \
 				"$SRCDIR\game\client\sfm\sfm_memory.cpp"
 		{
 			$Configuration
@@ -1022,6 +1026,123 @@ $Project "Client (TF)"
 		$File	"$SRCDIR\sfm\session.h"
 		$File	"$SRCDIR\sfm\session_internal.h"
 		$File	"$SRCDIR\sfm\vpk.h"
+		$File	"$SRCDIR\sfm\script_api.inl"
+
+		// The language of rig scripts, see src\sfm\micropython\README.md
+		$Folder "MicroPython"
+		{
+			$File	"$SRCDIR\sfm\micropython\py\argcheck.c" \
+					"$SRCDIR\sfm\micropython\py\bc.c" \
+					"$SRCDIR\sfm\micropython\py\binary.c" \
+					"$SRCDIR\sfm\micropython\py\builtinevex.c" \
+					"$SRCDIR\sfm\micropython\py\builtinhelp.c" \
+					"$SRCDIR\sfm\micropython\py\builtinimport.c" \
+					"$SRCDIR\sfm\micropython\py\compile.c" \
+					"$SRCDIR\sfm\micropython\py\cstack.c" \
+					"$SRCDIR\sfm\micropython\py\emitbc.c" \
+					"$SRCDIR\sfm\micropython\py\emitcommon.c" \
+					"$SRCDIR\sfm\micropython\py\emitglue.c" \
+					"$SRCDIR\sfm\micropython\py\formatfloat.c" \
+					"$SRCDIR\sfm\micropython\py\frozenmod.c" \
+					"$SRCDIR\sfm\micropython\py\gc.c" \
+					"$SRCDIR\sfm\micropython\py\lexer.c" \
+					"$SRCDIR\sfm\micropython\py\malloc.c" \
+					"$SRCDIR\sfm\micropython\py\map.c" \
+					"$SRCDIR\sfm\micropython\py\modarray.c" \
+					"$SRCDIR\sfm\micropython\py\modbuiltins.c" \
+					"$SRCDIR\sfm\micropython\py\modcmath.c" \
+					"$SRCDIR\sfm\micropython\py\modcollections.c" \
+					"$SRCDIR\sfm\micropython\py\moderrno.c" \
+					"$SRCDIR\sfm\micropython\py\modgc.c" \
+					"$SRCDIR\sfm\micropython\py\modio.c" \
+					"$SRCDIR\sfm\micropython\py\modmath.c" \
+					"$SRCDIR\sfm\micropython\py\modmicropython.c" \
+					"$SRCDIR\sfm\micropython\py\modstruct.c" \
+					"$SRCDIR\sfm\micropython\py\modsys.c" \
+					"$SRCDIR\sfm\micropython\py\modthread.c" \
+					"$SRCDIR\sfm\micropython\py\mpprint.c" \
+					"$SRCDIR\sfm\micropython\py\mpstate.c" \
+					"$SRCDIR\sfm\micropython\py\mpz.c" \
+					"$SRCDIR\sfm\micropython\py\nativeglue.c" \
+					"$SRCDIR\sfm\micropython\py\nlr.c" \
+					"$SRCDIR\sfm\micropython\py\nlrsetjmp.c" \
+					"$SRCDIR\sfm\micropython\py\obj.c" \
+					"$SRCDIR\sfm\micropython\py\objarray.c" \
+					"$SRCDIR\sfm\micropython\py\objattrtuple.c" \
+					"$SRCDIR\sfm\micropython\py\objbool.c" \
+					"$SRCDIR\sfm\micropython\py\objboundmeth.c" \
+					"$SRCDIR\sfm\micropython\py\objcell.c" \
+					"$SRCDIR\sfm\micropython\py\objclosure.c" \
+					"$SRCDIR\sfm\micropython\py\objcomplex.c" \
+					"$SRCDIR\sfm\micropython\py\objdeque.c" \
+					"$SRCDIR\sfm\micropython\py\objdict.c" \
+					"$SRCDIR\sfm\micropython\py\objenumerate.c" \
+					"$SRCDIR\sfm\micropython\py\objexcept.c" \
+					"$SRCDIR\sfm\micropython\py\objfilter.c" \
+					"$SRCDIR\sfm\micropython\py\objfloat.c" \
+					"$SRCDIR\sfm\micropython\py\objfun.c" \
+					"$SRCDIR\sfm\micropython\py\objgenerator.c" \
+					"$SRCDIR\sfm\micropython\py\objgetitemiter.c" \
+					"$SRCDIR\sfm\micropython\py\objint.c" \
+					"$SRCDIR\sfm\micropython\py\objint_longlong.c" \
+					"$SRCDIR\sfm\micropython\py\objint_mpz.c" \
+					"$SRCDIR\sfm\micropython\py\objlist.c" \
+					"$SRCDIR\sfm\micropython\py\objmap.c" \
+					"$SRCDIR\sfm\micropython\py\objmodule.c" \
+					"$SRCDIR\sfm\micropython\py\objnamedtuple.c" \
+					"$SRCDIR\sfm\micropython\py\objnone.c" \
+					"$SRCDIR\sfm\micropython\py\objobject.c" \
+					"$SRCDIR\sfm\micropython\py\objpolyiter.c" \
+					"$SRCDIR\sfm\micropython\py\objproperty.c" \
+					"$SRCDIR\sfm\micropython\py\objrange.c" \
+					"$SRCDIR\sfm\micropython\py\objreversed.c" \
+					"$SRCDIR\sfm\micropython\py\objringio.c" \
+					"$SRCDIR\sfm\micropython\py\objset.c" \
+					"$SRCDIR\sfm\micropython\py\objsingleton.c" \
+					"$SRCDIR\sfm\micropython\py\objslice.c" \
+					"$SRCDIR\sfm\micropython\py\objstr.c" \
+					"$SRCDIR\sfm\micropython\py\objstringio.c" \
+					"$SRCDIR\sfm\micropython\py\objstrunicode.c" \
+					"$SRCDIR\sfm\micropython\py\objtuple.c" \
+					"$SRCDIR\sfm\micropython\py\objtype.c" \
+					"$SRCDIR\sfm\micropython\py\objzip.c" \
+					"$SRCDIR\sfm\micropython\py\opmethods.c" \
+					"$SRCDIR\sfm\micropython\py\pairheap.c" \
+					"$SRCDIR\sfm\micropython\py\parse.c" \
+					"$SRCDIR\sfm\micropython\py\parsenum.c" \
+					"$SRCDIR\sfm\micropython\py\parsenumbase.c" \
+					"$SRCDIR\sfm\micropython\py\profile.c" \
+					"$SRCDIR\sfm\micropython\py\pystack.c" \
+					"$SRCDIR\sfm\micropython\py\qstr.c" \
+					"$SRCDIR\sfm\micropython\py\reader.c" \
+					"$SRCDIR\sfm\micropython\py\repl.c" \
+					"$SRCDIR\sfm\micropython\py\ringbuf.c" \
+					"$SRCDIR\sfm\micropython\py\runtime.c" \
+					"$SRCDIR\sfm\micropython\py\runtime_utils.c" \
+					"$SRCDIR\sfm\micropython\py\scheduler.c" \
+					"$SRCDIR\sfm\micropython\py\scope.c" \
+					"$SRCDIR\sfm\micropython\py\sequence.c" \
+					"$SRCDIR\sfm\micropython\py\showbc.c" \
+					"$SRCDIR\sfm\micropython\py\smallint.c" \
+					"$SRCDIR\sfm\micropython\py\stackctrl.c" \
+					"$SRCDIR\sfm\micropython\py\stream.c" \
+					"$SRCDIR\sfm\micropython\py\unicode.c" \
+					"$SRCDIR\sfm\micropython\py\vm.c" \
+					"$SRCDIR\sfm\micropython\py\vstr.c" \
+					"$SRCDIR\sfm\micropython\py\warning.c" \
+					"$SRCDIR\sfm\micropython\shared\runtime\gchelper_generic.c" \
+					"$SRCDIR\sfm\micropython\port\sfm_script.c"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$AdditionalIncludeDirectories	"$SRCDIR\sfm\micropython"
+						$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
+					}
+				}
+			}
+		}
 	}
 
 	$Folder "Useful non-source files" [!$ANALYZE && !$BUILDBOT && !$SOURCESDK]

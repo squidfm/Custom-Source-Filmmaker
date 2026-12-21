@@ -38,6 +38,7 @@ enum SFMIcon_t
 	ICON_NONE, ICON_ARROW, ICON_MOVE, ICON_ROTATE, ICON_SCREEN,
 	ICON_SHOT_FIRST, ICON_SHOT_LAST, ICON_FRAME_BACK, ICON_FRAME_NEXT, ICON_SHOT_PREV, ICON_SHOT_NEXT,
 	ICON_PLAY, ICON_PAUSE, ICON_RECORD, ICON_PLUS, ICON_GEAR,
+	ICON_EYE,
 	ICON_CLIPS, ICON_MOTION, ICON_GRAPH, ICON_SNAP, ICON_LINEAR, ICON_SPLINE, ICON_STEP, ICON_KEY, ICON_FRAME_ALL, ICON_BLADE,
 };
 void SFM_DrawIcon( SFMIcon_t icon, int x, int y, int size, Color color );
@@ -97,10 +98,13 @@ CSFMPage *SFM_CreateElementViewer();
 CSFMPage *SFM_CreateTimeline();
 CSFMPage *SFM_CreateConsole();
 
-enum SFMDialog_t { DIALOG_NEW_SESSION, DIALOG_MODELS, DIALOG_RENDER };
+enum SFMDialog_t { DIALOG_NEW_SESSION, DIALOG_MODELS, DIALOG_RENDER, DIALOG_SEQUENCES };
 void SFM_OpenDialog( SFMDialog_t dialog );
 void SFM_Command( const char *pszCommand );				// anything the menus can do
 vgui::Panel *SFM_Workspace();
+void SFM_ShowObjectMenu( bool bObject );				// for what is selected, or only for adding things
+void SFM_ShowElement( sfm::DmxElement *pElement );		// in the element viewer
+void SFM_UpdateWindow();								// keeps the picture as large as the window, see sfm_window.cpp
 void SFM_ShowMenu( vgui::Menu *pMenu );					// as a context menu at the cursor
 
 // Where something put "in front of" a view should stand
