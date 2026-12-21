@@ -18,10 +18,7 @@
 #include <vgui_controls/Tooltip.h>
 #include <vgui_controls/consoledialog.h>
 
-#ifdef _WIN32
-#include <psapi.h>
-#pragma comment( lib, "psapi.lib" )
-#endif
+float SFM_MemoryUsedMB();
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -878,14 +875,8 @@ void CSFMWorkspace::Paint()
 	}
 	SFM_DrawText( m_hFont, 8, h - STATUS_HEIGHT + 3, SFM_COLOR_DIM, 1, SFM()->Status() );
 
-	float flMemory = 0;
-#ifdef _WIN32
-	PROCESS_MEMORY_COUNTERS counters;
-	if ( GetProcessMemoryInfo( GetCurrentProcess(), &counters, sizeof( counters ) ) )
-		flMemory = counters.WorkingSetSize / 1048576.0f;
-#endif
 	char sz[256];
-	V_sprintf_safe( sz, "Mem: %.0f MB   |   %.1f fps   |   Film: %g fps", flMemory, m_flFrameTime > 0 ? 1.0f / m_flFrameTime : 0.0f, SFMEd()->fps );
+	V_sprintf_safe( sz, "Mem: %.0f MB   |   %.1f fps   |   Film: %g fps", SFM_MemoryUsedMB(), m_flFrameTime > 0 ? 1.0f / m_flFrameTime : 0.0f, SFMEd()->fps );
 	SFM_DrawText( m_hFont, w - 10, h - STATUS_HEIGHT + 3, SFM_COLOR_DIM, -1, sz );
 }
 

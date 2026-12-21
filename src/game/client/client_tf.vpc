@@ -1006,7 +1006,8 @@ $Project "Client (TF)"
 				"$SRCDIR\sfm\expression.cpp" \
 				"$SRCDIR\sfm\session.cpp" \
 				"$SRCDIR\sfm\authoring.cpp" \
-				"$SRCDIR\sfm\editing.cpp"
+				"$SRCDIR\sfm\editing.cpp" \
+				"$SRCDIR\game\client\sfm\sfm_memory.cpp"
 		{
 			$Configuration
 			{
