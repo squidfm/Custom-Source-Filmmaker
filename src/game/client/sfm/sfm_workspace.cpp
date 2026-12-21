@@ -808,6 +808,37 @@ void CSFMWorkspace::ShowPage( int nPage )
 //-----------------------------------------------------------------------------
 // The game UI brings its background to the front now and then, and it can't be told not to.
 //-----------------------------------------------------------------------------
+static ConVar sfm_root( "sfm_root", "2" );
+CON_COMMAND( sfm_panels, "" )
+{
+	if ( args.ArgC() > 1 && s_pWorkspace )
+	{
+		s_pWorkspace->SetParent( enginevgui->GetPanel( (VGuiPanel_t)atoi( args[1] ) ) );
+		sfm_root.SetValue( atoi( args[1] ) );
+		s_pWorkspace->SetKeyBoardInputEnabled( true );
+		s_pWorkspace->SetMouseInputEnabled( true );
+		s_pWorkspace->InvalidateLayout( true );
+	}
+	int x, y, w, h;
+	for ( int i = 0; i < 10; ++i )
+	{
+		VPANEL p = enginevgui->GetPanel( (VGuiPanel_t)i );
+		if ( !p ) { Msg( "root %d none\n", i ); continue; }
+		ipanel()->GetPos( p, x, y ); ipanel()->GetSize( p, w, h );
+		Msg( "root %d %s visible %d z %d  %d %d %d %d parent %s\n", i, ipanel()->GetName( p ), ipanel()->IsVisible( p ), ipanel()->GetZPos( p ), x, y, w, h, ipanel()->GetParent( p ) ? ipanel()->GetName( ipanel()->GetParent( p ) ) : "-" );
+	}
+	Msg( "workspace %p embedded %s gameui %d ingame %d\n", s_pWorkspace, ipanel()->GetName( surface()->GetEmbeddedPanel() ), enginevgui->IsGameUIVisible(), engine->IsInGame() );
+	for ( int i = 0; i < surface()->GetPopupCount(); ++i )
+	{
+		VPANEL p = surface()->GetPopup( i );
+		ipanel()->GetSize( p, w, h );
+		char sz[512] = "";
+		for ( VPANEL q = ipanel()->GetParent( p ); q; q = ipanel()->GetParent( q ) ) { V_strcat_safe( sz, " < " ); V_strcat_safe( sz, ipanel()->GetName( q ) ); }
+		if ( ipanel()->IsVisible( p ) )
+			Msg( "popup %d %s full %d %dx%d z %d%s\n", i, ipanel()->GetName( p ), ipanel()->IsFullyVisible( p ), w, h, ipanel()->GetZPos( p ), sz );
+	}
+}
+
 void CSFMWorkspace::KeepOnTop()
 {
 	VPANEL self = GetVPanel(), other[2] = { enginevgui->GetPanel( PANEL_GAMEUIDLL ), enginevgui->GetPanel( PANEL_CLIENTDLL ) };
@@ -844,7 +875,7 @@ void CSFMWorkspace::OnThink()
 		InvalidateLayout();
 
 	// This root is shown both at the menu and in a map, on top of either
-	VPANEL wanted = enginevgui->GetPanel( PANEL_GAMEDLL );
+	VPANEL wanted = enginevgui->GetPanel( (VGuiPanel_t)sfm_root.GetInt() );
 	if ( ipanel()->GetParent( GetVPanel() ) != wanted )
 	{
 		SetParent( wanted );
