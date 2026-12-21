@@ -1031,6 +1031,8 @@ void CSFMClientImpl::StopRender()
 	m_Accum.Purge();
 	m_Pixels.Purge();
 	SetTime( m_Render.resumeTime );
+	if ( m_Render.frame < m_Render.frames )
+		SetStatus( "Export stopped after %d of %d pictures", m_Render.frame, m_Render.frames );
 }
 
 void CSFMClientImpl::WantFrame()

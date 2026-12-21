@@ -20,44 +20,44 @@ Needs what the main README lists: Visual Studio 2022, Python 3.13, Source SDK Ba
 
 1. In `src`, run `createsfmproject.bat`.
 2. Open `sfm.sln`, pick **Release / win64**, build.
-3. Run `game\start_sfm.bat`. Options are passed on, e.g. `start_sfm.bat +map ctf_2fort`.
+3. Double-click `game\mod_sfm_win64.exe`.
 
 GitHub also builds every pull request; the result is attached to the run as `mod_sfm-windows-x64`.
-Unpack it anywhere and run `start_sfm.bat`. Steam has to be running.
+Unpack it anywhere and run `mod_sfm_win64.exe`. Steam, TF2 and Source SDK Base 2013 Multiplayer have to be installed.
 
 ## Using it
 
-Type `sfm` in the console for the filmmaker window. Everything in it is also a command:
+It starts straight into the workspace. TF2 only supplies the engine: no menu, no HUD, no server.
 
-| Command | |
+| Window | |
 |---|---|
-| `sfm_new [seconds]` | New session on this map |
-| `sfm_open <file>` / `sfm_save [name]` | Sessions are saved to `elements/sessions` |
-| `sfm_play`, `sfm_seek <seconds>` | |
-| `sfm_camera` | Look through the session camera, or fly around |
-| `sfm_key_camera` | Key the camera from where you are |
-| `sfm_addmodel <models/x.mdl>`, `sfm_addlight` | |
-| `sfm_render <name> [fps] [samples] [shutter]` | TGA images in `renders/<name>`; samples > 1 gives motion blur |
+| Primary and Secondary Viewport | Each looks through the work camera, the shot camera or any other one. Select, move and rotate objects and bones here. |
+| Animation Set Editor | Everything in the shot, grouped; presets, left/right balance, sliders. **+** opens the model browser or adds a camera or light. |
+| Timeline | Clip editor (F2), motion editor (F3), graph editor (F4). |
+| Element Viewer | The session as it is stored. Double-click a value to change it. |
+| Console | |
 
-Launch option `-sfm_maxshadowedlights N` sets how many lights can cast shadows at once (default 32).
+Tabs can be dragged between docks, and *Windows* has two ready layouts. *Help > Controls* lists mouse and keys.
+Sessions are saved in `mod_sfm/elements/sessions`, exported images in `mod_sfm/renders`. For more content put
+folders or VPKs into `mod_sfm/custom`.
 
-## What works, and what doesn't yet
+Everything the menus do is also a command, `sfm_ui <command>`. For scripts there are `sfm_new <map> [seconds]`,
+`sfm_open`, `sfm_save`, `sfm_play`, `sfm_seek`, `sfm_addmodel` and `sfm_render <name> [w] [h] [fps] [samples] [shutter]`.
 
-The session part is covered by tests. The engine part compiles and loads but **has not been run in
-the engine yet**. Check first: lights and their shadows, and whether the camera's field of view matches
-the original SFM.
+Launch options: `-sfm_maxshadowedlights N` (default 32), `-sfm_shadowres N` (default 2048), `-w` and `-h`.
+Picture quality settings are in `mod_sfm/cfg/sfm.cfg`.
 
-Plays: shots, cameras, models (bones, flexes, eyes, skins, bodygroups), projected lights with
-shadows, sounds, expressions and connections between controls.
+## Not there yet
 
-Not yet, reported in the console when a session uses them:
-
+- Recording gameplay (the record button is switched off)
 - Rig constraints (IK, point, orient, parent, aim)
 - Graph editor tangents. Curves with tangents play as plain curves.
 - Particle systems, sprites and material overlays
 - Volumetric lights, ambient occlusion, depth of field
+- The presets Paste, Drop, Stagger, Hold, Release, Steady, Ramp, Spline and Round
+- Moving or trimming sounds in the clip editor, and importing them
 
-There is no graph editor, motion editor or animation set editor yet, and no undo.
+What a session uses and this can't play is listed in the console when it's opened.
 
 ## Tests
 

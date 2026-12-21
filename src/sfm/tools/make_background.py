@@ -1,4 +1,4 @@
-"""Makes the loading background of mod_sfm (materials/console/background01*.vtf).
+"""Makes the loading background of mod_sfm (materials/console/*.vtf).
 
 Needs Pillow. Run from the repository root: python src/sfm/tools/make_background.py
 """
