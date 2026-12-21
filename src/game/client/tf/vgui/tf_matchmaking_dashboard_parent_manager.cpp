@@ -44,7 +44,11 @@ public:
 	{
 		BaseClass::OnThink();
 
+#ifdef SFM_DLL
+		SetVisible( false );
+#else
 		SetVisible( GetMMDashboard()->BIsExpanded() );
+#endif
 	/*	bool bChildrenVisible = false;
 		int nCount = GetChildCount();
 		for( int i=0; i < nCount && !bChildrenVisible; ++i )
@@ -95,7 +99,12 @@ void CMMDashboardParentManager::FireGameEvent( IGameEvent *event )
 
 void CMMDashboardParentManager::UpdateParenting()
 {
+#ifdef SFM_DLL
+	// Matchmaking has no place in the workspace. The HUD's popup always stays hidden.
+	AttachToGameUI();
+#else
 	m_bAttachedToGameUI ? AttachToGameUI() : AttachToTopMostPopup();
+#endif
 }
 
 //-----------------------------------------------------------------------------

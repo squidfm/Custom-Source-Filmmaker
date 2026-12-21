@@ -617,9 +617,14 @@ void ClientModeShared::Update()
 	UpdateReplayMessages();
 #endif
 
-	if ( m_pViewport->IsVisible() != cl_drawhud.GetBool() )
+#ifdef SFM_DLL
+	bool bShowHud = false;		// the game's HUD and menus have no place in the workspace
+#else
+	bool bShowHud = cl_drawhud.GetBool();
+#endif
+	if ( m_pViewport->IsVisible() != bShowHud )
 	{
-		m_pViewport->SetVisible( cl_drawhud.GetBool() );
+		m_pViewport->SetVisible( bShowHud );
 	}
 
 	UpdateRumbleEffects();

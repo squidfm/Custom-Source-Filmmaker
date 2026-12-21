@@ -2558,6 +2558,9 @@ void CHLClient::ReloadFilesInList( IFileList *pFilesToReload )
 
 bool CHLClient::HandleUiToggle()
 {
+#ifdef SFM_DLL
+	return true;		// there is no game menu Escape could bring up
+#endif
 #if defined( REPLAY_ENABLED )
 	if ( !g_pEngineReplay || !g_pEngineReplay->IsSupportedModAndPlatform() )
 		return false;

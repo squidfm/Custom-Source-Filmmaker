@@ -104,6 +104,45 @@ static bool Same( const DmxDocument &a, const DmxDocument &b, std::string &why, 
 	return true;
 }
 
+static bool FindIn( const ControlGroup &g, const char *pszName, Control &out )
+{
+	for ( size_t i = 0; i < g.controls.size(); ++i )
+	{
+		if ( g.controls[i].name == pszName )
+		{
+			out = g.controls[i];
+			return true;
+		}
+	}
+	for ( size_t i = 0; i < g.children.size(); ++i )
+	{
+		if ( FindIn( g.children[i], pszName, out ) )
+			return true;
+	}
+	return false;
+}
+
+static Control Find( const Session &s, int nShot, const char *pszSet, const char *pszControl )
+{
+	Control c = Control();
+	bool bFound = false;
+	std::vector<AnimSet> sets = s.AnimSets( nShot );
+	for ( size_t i = 0; i < sets.size(); ++i )
+		bFound = bFound || ( sets[i].name == pszSet && FindIn( sets[i].root, pszControl, c ) );
+	if ( !bFound )
+	{
+		printf( "no control %s in %s\n", pszControl, pszSet );
+		exit( 1 );
+	}
+	return c;
+}
+
+// light sliders run from 0 to 1, intensity goes up to 5000
+static bool KeySlider( Session &s, int nShot, const char *pszSet, const char *pszControl, double flSeconds, float fl )
+{
+	return s.KeyControl( nShot, Find( s, nShot, pszSet, pszControl ), SecondsToTime( flSeconds ), &fl );
+}
+
 static void BuildSample( Session &s )
 {
 	s.CreateNew( "sample", "ctf_2fort", 10 * TIME_UNITS_PER_SECOND );
@@ -116,15 +155,21 @@ static void BuildSample( Session &s )
 	bones[1].local = MakeTransform( 0, 0, 10, 0 );
 	bones[2].name = "bip_head";
 	bones[2].local = MakeTransform( 0, 0, 20, 0 );
-	DmxElement *m = s.AddModel( 0, "models/player/heavy.mdl", bones );
+	std::vector<FlexInfo> flexes( 3 );
+	flexes[0].name = "left_Smile"; flexes[0].group = "Mouth";
+	flexes[1].name = "right_Smile"; flexes[1].group = "Mouth";
+	flexes[2].name = "JawV"; flexes[2].group = "Mouth";
+	flexes[0].restValue = flexes[1].restValue = 0;
+	flexes[2].restValue = 0.5f;
+	DmxElement *m = s.AddModel( 0, "models/player/heavy.mdl", bones, flexes );
 	s.KeyTransform( 0, m->Elem( "transform" ), 0, MakeTransform( 0, 0, 0, 0 ) );
 	s.KeyTransform( 0, m->Elem( "transform" ), SecondsToTime( 4 ), MakeTransform( 40, 0, 0, 180 ) );
 	s.KeyTransform( 0, m->Elems( "bones" )[2], SecondsToTime( 1 ), MakeTransform( 0, 0, 20, -30 ) );
 	s.KeyTransform( 0, m->Elems( "bones" )[2], SecondsToTime( 3 ), MakeTransform( 0, 0, 20, 30 ) );
 
-	DmxElement *l = s.AddLight( 0, "light1" );
-	s.KeyFloat( 0, l, "intensity", 0, 0 );
-	s.KeyFloat( 0, l, "intensity", SecondsToTime( 2 ), 500 );
+	s.AddLight( 0, "light1" );
+	KeySlider( s, 0, "light1", "intensity", 0, 0 );
+	KeySlider( s, 0, "light1", "intensity", 2, 0.1f );
 
 	s.AddShot( "shot2", "ctf_2fort", 5 * TIME_UNITS_PER_SECOND );
 	s.KeyCamera( 1, SecondsToTime( 12 ), MakeTransform( 7, 8, 9, 0 ), 75 );
@@ -264,7 +309,7 @@ static void TestPlayback()
 	CHECK( s.Attach() );
 	s.Evaluate( SecondsToTime( 0.5 ) );									// shot time 2.0
 	CHECK( Near( s.Lights()[0].intensity, 500 ) && Near( s.Models()[0].world.pos.x, 20 ) );
-	CHECK( s.KeyFloat( 0, s.Lights()[0].element, "intensity", SecondsToTime( 1 ), 900 ) );	// shot time 3.0
+	CHECK( KeySlider( s, 0, "light1", "intensity", 1, 0.18f ) );		// shot time 3.0
 	s.Evaluate( SecondsToTime( 0.75 ) );
 	CHECK( Near( s.Lights()[0].intensity, 700 ) );
 }
@@ -275,6 +320,9 @@ static void TestHierarchy()
 	Transform w = Concat( p, c );
 	CHECK( Near( w.pos.x, 10 ) && Near( w.pos.y, 5 ) );
 
+	w = Concat( Inverse( p ), w );
+	CHECK( Near( w.pos.x, 5 ) && Near( w.pos.y, 0 ) && Near( w.rot.w, 1 ) );
+
 	Session s;
 	BuildSample( s );
 	DmxElement *scene = s.Shots()[0].clip->Elem( "scene" );
@@ -282,6 +330,7 @@ static void TestHierarchy()
 	scene->Elem( "transform" )->SetVec( "position", DMX_VECTOR3, pos );
 	s.Evaluate( 0 );
 	CHECK( Near( s.Camera().world.pos.z, 1100 ) && Near( s.Models()[0].world.pos.z, 1000 ) );
+	CHECK( s.WorldTransform( s.Shots()[0].clip->Elem( "camera" ), w ) && Near( w.pos.z, 1100 ) );
 	scene->SetBool( "visible", false );
 	s.Evaluate( 0 );
 	CHECK( !s.Models()[0].visible && !s.Lights()[0].visible );
@@ -339,7 +388,8 @@ static void TestOperators()
 	model->Append( "globalFlexControllers", flex );
 	CHECK( s.KeyFloat( 0, flex, "flexWeight", 0, 0 ) && s.KeyFloat( 0, flex, "flexWeight", SecondsToTime( 4 ), 1 ) );
 	s.Evaluate( SecondsToTime( 1 ) );
-	CHECK( s.Models()[0].flexes.size() == 1 && s.Models()[0].flexes[0].first == "smile" && Near( s.Models()[0].flexes[0].second, 0.25f ) );
+	CHECK( s.Models()[0].flexes.size() == 4 && s.Models()[0].flexes[3].first == "smile" && Near( s.Models()[0].flexes[3].second, 0.25f ) );
+	CHECK( Near( s.Models()[0].flexes[2].second, 0.5f ) );				// a slider nobody touched rests at its default
 }
 
 static float Expr( const char *psz, bool *pOk = NULL )
@@ -390,12 +440,12 @@ static void TestCurves()
 	DmxElement *l = s.doc.root;
 	s.Evaluate( 0 );
 	l = s.Lights()[0].element;
-	CHECK( s.KeyFloat( 0, l, "maxDistance", 0, 0 ) && s.KeyFloat( 0, l, "maxDistance", SecondsToTime( 1 ), 100 )
-		&& s.KeyFloat( 0, l, "maxDistance", SecondsToTime( 2 ), 100 ) );
+	CHECK( s.KeyFloat( 0, l, "shadowAtten", 0, 0 ) && s.KeyFloat( 0, l, "shadowAtten", SecondsToTime( 1 ), 100 )
+		&& s.KeyFloat( 0, l, "shadowAtten", SecondsToTime( 2 ), 100 ) );
 	DmxElement *log = NULL;
 	for ( size_t i = 0; i < s.doc.ElementCount(); ++i )
 	{
-		if ( s.doc.ElementAt( i )->type == "DmeFloatLog" && s.doc.ElementAt( i )->name == "light1_maxDistance" )
+		if ( s.doc.ElementAt( i )->type == "DmeFloatLog" && s.doc.ElementAt( i )->name == "light1_shadowAtten" )
 			log = s.doc.ElementAt( i );
 	}
 	CHECK( log != NULL );
@@ -404,13 +454,263 @@ static void TestCurves()
 	types->ints.assign( 3, ( 15 << 8 ) | 15 );	// hold
 	s.Attach();
 	s.Evaluate( SecondsToTime( 0.99 ) );
-	CHECK( Near( s.Lights()[0].maxDistance, 0 ) );
+	CHECK( Near( s.Lights()[0].shadowAtten, 0 ) );
 	types->ints.assign( 3, ( 1 << 8 ) | 1 );	// spline
 	s.Evaluate( SecondsToTime( 1 ) );
-	CHECK( Near( s.Lights()[0].maxDistance, 100 ) );
+	CHECK( Near( s.Lights()[0].shadowAtten, 100 ) );
 	s.Evaluate( SecondsToTime( 0.5 ) );
-	float fl = s.Lights()[0].maxDistance;
+	float fl = s.Lights()[0].shadowAtten;
 	CHECK( fl > 50 && fl < 75 );
+}
+
+// Playing a session leaves the current pose in it (SFM does the same), so look at a fixed moment
+static std::string Bytes( Session &s )
+{
+	std::string out;
+	for ( size_t i = 0; i < s.Shots().size(); ++i )
+		s.Evaluate( s.Shots()[i].start );
+	s.doc.SaveBinary( out );
+	return out;
+}
+
+static void TestEuler()
+{
+	for ( int i = 0; i < 2000; ++i )
+	{
+		Vec3 e( (float)( rand() % 358 - 179 ), (float)( rand() % 178 - 89 ), (float)( rand() % 358 - 179 ) );
+		Vec3 r = QuatToEuler( EulerToQuat( e ) );
+		CHECK( Near( e.x, r.x, 0.05f ) && Near( e.y, r.y, 0.05f ) && Near( e.z, r.z, 0.05f ) );
+	}
+	Vec3 f = QuatRotate( EulerToQuat( Vec3( 0, 0, 90 ) ), Vec3( 1, 0, 0 ) );		// yaw left
+	CHECK( Near( f.x, 0 ) && Near( f.y, 1 ) );
+	f = QuatRotate( EulerToQuat( Vec3( 0, 90, 0 ) ), Vec3( 1, 0, 0 ) );				// pitch down
+	CHECK( Near( f.z, -1 ) );
+}
+
+static void TestAnimSets()
+{
+	Session s;
+	BuildSample( s );
+	std::vector<AnimSet> sets = s.AnimSets( 0 );
+	CHECK( sets.size() == 3 && sets[0].name == "camera1" && sets[1].name == "heavy" && sets[2].name == "light1" );
+	CHECK( sets[1].target && sets[1].target->type == "DmeGameModel" );
+	Control smile = Find( s, 0, "heavy", "Smile" ), jaw = Find( s, 0, "heavy", "JawV" ), head = Find( s, 0, "heavy", "bip_head" );
+	CHECK( smile.stereo && !smile.isTransform && !jaw.stereo && head.isTransform );
+	CHECK( s.Cameras( 0 ).size() == 1 && s.Cameras( 0 )[0] == s.Shots()[0].clip->Elem( "camera" ) );
+
+	// both sides of a stereo slider
+	const float lr[2] = { 0.25f, 0.75f };
+	CHECK( s.KeyControl( 0, smile, SecondsToTime( 1 ), lr ) );
+	s.Evaluate( SecondsToTime( 1 ) );
+	CHECK( Near( s.ControlValue( smile, 0 ), 0.25f ) && Near( s.ControlValue( smile, 1 ), 0.75f ) );
+	CHECK( Near( s.Models()[0].flexes[0].second, 0.25f ) && Near( s.Models()[0].flexes[1].second, 0.75f ) );
+
+	// second object with the same model gets its own name, and deleting it takes its animation along
+	std::string before = Bytes( s );
+	s.ClearUndo();
+	DmxElement *m = s.AddModel( 0, "models/player/heavy.mdl", std::vector<BoneState>() );
+	CHECK( m && m->name == "heavy2" );
+	s.Evaluate( 0 );
+	CHECK( s.Models().size() == 2 );
+	CHECK( s.RemoveAnimSet( 0, s.AnimSets( 0 ).back().element ) );
+	s.Evaluate( 0 );
+	CHECK( s.Models().size() == 1 && s.AnimSets( 0 ).size() == 3 );
+	CHECK( !s.RemoveAnimSet( 0, s.AnimSets( 0 )[0].element ) );		// the shot's camera has to stay
+	CHECK( s.Undo() );
+	s.Evaluate( 0 );
+	CHECK( s.Models().size() == 2 );
+	CHECK( s.Undo() && !s.Undo() );
+	CHECK( Bytes( s ) == before );
+}
+
+static void TestMotionEditing()
+{
+	Session s;
+	BuildSample( s );
+	Control jaw = Find( s, 0, "heavy", "JawV" );
+	TimeSelection sel;
+	sel.falloffIn = SecondsToTime( 2 ); sel.holdIn = SecondsToTime( 3 );
+	sel.holdOut = SecondsToTime( 5 ); sel.falloffOut = SecondsToTime( 6 );
+	CHECK( Near( sel.Weight( SecondsToTime( 4 ) ), 1 ) && Near( sel.Weight( SecondsToTime( 2.5 ) ), 0.5f ) && sel.Weight( SecondsToTime( 1 ) ) == 0 );
+
+	CHECK( s.ApplyPreset( 0, jaw, sel, PRESET_ONE, SecondsToTime( 4 ), 1.0f ) );
+	const double t[] = { 1, 1.99, 2.5, 3, 4, 5, 5.5, 6.01, 8 };
+	const float want[] = { 0.5f, 0.5f, 0.75f, 1, 1, 1, 0.75f, 0.5f, 0.5f };
+	for ( int i = 0; i < 9; ++i )
+	{
+		s.Evaluate( SecondsToTime( t[i] ) );
+		CHECK( Near( s.ControlValue( jaw ), want[i], 0.01f ) );
+	}
+	CHECK( s.ApplyPreset( 0, jaw, sel, PRESET_DEFAULT, SecondsToTime( 4 ), 1.0f ) );
+	s.Evaluate( SecondsToTime( 4 ) );
+	CHECK( Near( s.ControlValue( jaw ), 0.5f ) );
+
+	// moving an animated object keeps its motion
+	Control root = Find( s, 0, "heavy", "rootTransform" );
+	sel.falloffIn = sel.holdIn = 0;
+	sel.holdOut = sel.falloffOut = SecondsToTime( 10 );
+	s.Evaluate( SecondsToTime( 2 ) );
+	Transform x = s.ControlTransform( root );
+	CHECK( Near( x.pos.x, 20 ) );
+	x.pos.y = 100;
+	CHECK( s.SetControl( 0, root, sel, x, SecondsToTime( 2 ) ) );
+	s.Evaluate( SecondsToTime( 1 ) );
+	CHECK( Near( s.ControlTransform( root ).pos.x, 10 ) && Near( s.ControlTransform( root ).pos.y, 100 ) );
+	s.Evaluate( SecondsToTime( 4 ) );
+	CHECK( Near( s.ControlTransform( root ).pos.x, 40 ) && Near( s.ControlTransform( root ).pos.y, 100 ) );
+
+	// smoothing takes the edge off a step without moving the ends
+	const float zero = 0, one = 1;
+	Session s2;
+	BuildSample( s2 );
+	jaw = Find( s2, 0, "heavy", "JawV" );
+	s2.KeyControl( 0, jaw, 0, &zero );
+	s2.KeyControl( 0, jaw, SecondsToTime( 5 ), &zero );
+	s2.KeyControl( 0, jaw, SecondsToTime( 5.01 ), &one );
+	sel.falloffIn = SecondsToTime( 4 ); sel.holdIn = SecondsToTime( 4.2 );
+	sel.holdOut = SecondsToTime( 5.8 ); sel.falloffOut = SecondsToTime( 6 );
+	CHECK( s2.ApplyPreset( 0, jaw, sel, PRESET_SMOOTH, 0, 1.0f ) );
+	s2.Evaluate( SecondsToTime( 5 ) );
+	CHECK( s2.ControlValue( jaw ) > 0.3f && s2.ControlValue( jaw ) < 0.7f );
+	s2.Evaluate( SecondsToTime( 4 ) );
+	CHECK( Near( s2.ControlValue( jaw ), 0 ) );
+	s2.Evaluate( SecondsToTime( 7 ) );
+	CHECK( Near( s2.ControlValue( jaw ), 1 ) );
+}
+
+static void TestGraph()
+{
+	Session s;
+	BuildSample( s );
+	Control head = Find( s, 0, "heavy", "bip_head" );
+	std::vector<Curve> curves = s.Curves( 0, head );
+	CHECK( curves.size() == 6 && curves[5].name == "Rotation Z" );
+	std::vector<CurveKey> keys = s.Keys( 0, curves[5] );
+	CHECK( keys.size() == 2 && keys[0].time == SecondsToTime( 1 ) && Near( keys[0].value, -30, 0.01f ) && Near( keys[1].value, 30, 0.01f ) );
+	CHECK( Near( s.CurveValue( 0, curves[5], SecondsToTime( 2 ) ), 0, 0.01f ) );
+
+	int k = s.AddKey( 0, curves[5], SecondsToTime( 2 ) );
+	CHECK( k == 1 && s.Keys( 0, curves[5] ).size() == 3 );
+	CHECK( s.MoveKey( 0, curves[5], k, SecondsToTime( 2.5 ), 45 ) == 1 );
+	s.Evaluate( SecondsToTime( 2.5 ) );
+	CHECK( Near( QuatToEuler( s.ControlTransform( head ).rot ).z, 45, 0.01f ) );
+	CHECK( Near( s.ControlTransform( head ).pos.z, 20 ) );							// position is a separate log
+	s.MoveKey( 0, curves[5], k, SecondsToTime( 9 ), 45 );							// can't pass its neighbour
+	keys = s.Keys( 0, curves[5] );
+	CHECK( keys[1].time < keys[2].time && keys[1].time > keys[0].time );
+	s.MoveKey( 0, curves[5], k, SecondsToTime( 2 ), 45 );
+	CHECK( s.SetKeyMode( 0, curves[5], 0, CURVEMODE_STEP ) && s.SetKeyMode( 0, curves[5], 1, CURVEMODE_SPLINE ) );
+	keys = s.Keys( 0, curves[5] );
+	CHECK( keys[0].mode == CURVEMODE_STEP && keys[1].mode == CURVEMODE_SPLINE && keys[2].mode == CURVEMODE_LINEAR );
+	s.Evaluate( SecondsToTime( 1.9 ) );
+	CHECK( Near( QuatToEuler( s.ControlTransform( head ).rot ).z, -30, 0.01f ) );
+	CHECK( s.RemoveKey( 0, curves[5], 1 ) && s.Keys( 0, curves[5] ).size() == 2 );
+}
+
+static void TestShots()
+{
+	Session s;
+	BuildSample( s );
+	s.ClearUndo();
+	std::string before = Bytes( s );
+	s.Evaluate( SecondsToTime( 6 ) );
+	float x = s.Camera().world.pos.x;
+	CHECK( s.SplitShot( 0, SecondsToTime( 4 ) ) );
+	CHECK( s.Shots().size() == 3 && s.Shots()[1].start == SecondsToTime( 4 ) && s.Duration() == SecondsToTime( 15 ) );
+	s.Evaluate( SecondsToTime( 6 ) );
+	CHECK( s.ActiveShot() == 1 && Near( s.Camera().world.pos.x, x ) );				// splitting changes nothing you can see
+	CHECK( s.KeyCamera( 1, SecondsToTime( 6 ), MakeTransform( -5, 0, 0, 0 ), 50 ) );
+	s.Evaluate( SecondsToTime( 6 ) );
+	CHECK( Near( s.Camera().world.pos.x, -5 ) && Near( s.Camera().fov, 50, 0.01f ) );
+	CHECK( s.SetShotDuration( 1, SecondsToTime( 2 ) ) && s.Duration() == SecondsToTime( 11 ) && s.Shots()[2].start == SecondsToTime( 6 ) );
+	CHECK( s.RemoveShot( 1 ) && s.Shots().size() == 2 && s.Duration() == SecondsToTime( 9 ) && s.Shots()[1].start == SecondsToTime( 4 ) );
+	CHECK( s.Undo() && s.Undo() && s.Undo() && s.Undo() && !s.Undo() );
+	CHECK( Bytes( s ) == before );
+	CHECK( s.Redo() && s.Redo() && s.Redo() && s.Redo() && !s.Redo() );
+	CHECK( s.Shots().size() == 2 );
+}
+
+// Whatever was done, undoing all of it has to give back exactly the same file, and redoing it the edited one
+static void TestRandomEdits( int nRounds )
+{
+	for ( int nRound = 0; nRound < nRounds; ++nRound )
+	{
+		Session s;
+		BuildSample( s );
+		s.ClearUndo();
+		std::string before = Bytes( s );
+		static const char *names[] = { "Smile", "JawV", "rootTransform", "bip_head" };
+		for ( int i = 0; i < 25; ++i )
+		{
+			Control c = Find( s, 0, "heavy", names[ rand() % 4 ] );
+			int t = rand() % ( s.Shots()[0].duration + 1 );
+			s.Evaluate( t );
+			TimeSelection sel;
+			int p[4];
+			for ( int k = 0; k < 4; ++k )
+				p[k] = rand() % 120000 - 10000;
+			sel.falloffIn = p[0]; sel.holdIn = p[1]; sel.holdOut = p[2]; sel.falloffOut = p[3];
+			float lr[2] = { rand() % 100 / 100.0f, rand() % 100 / 100.0f };
+			Transform x = MakeTransform( (float)( rand() % 100 ), 0, 5, (float)( rand() % 360 ) );
+			std::vector<Curve> curves = s.Curves( 0, c );
+			const Curve &v = curves[ rand() % curves.size() ];
+			int nKeys = (int)s.Keys( 0, v ).size();
+			switch ( rand() % 9 )
+			{
+			case 0:	c.isTransform ? s.KeyControl( 0, c, t, x ) : s.KeyControl( 0, c, t, lr ); break;
+			case 1:	c.isTransform ? s.SetControl( 0, c, sel, x, t ) : s.SetControl( 0, c, sel, lr, t ); break;
+			case 2:	s.ApplyPreset( 0, c, sel, rand() % PRESET_COUNT, t, lr[0] ); break;
+			case 3:	s.AddKey( 0, v, t ); break;
+			case 4:	s.MoveKey( 0, v, nKeys ? rand() % nKeys : 0, t, lr[0] * 50 ); break;
+			case 5:	s.RemoveKey( 0, v, nKeys ? rand() % nKeys : 0 ); break;
+			case 6:	s.SetKeyMode( 0, v, nKeys ? rand() % nKeys : 0, rand() % 3 ); break;
+			case 7:	rand() % 2 ? (void)s.SplitShot( 0, t ) : (void)s.AddLight( 0, "light" ); break;
+			case 8:
+				// a drag: many attempts, one undo step
+				s.BeginUndo( "drag" );
+				for ( int k = 0; k < 5; ++k )
+				{
+					s.RevertUndo();
+					c.isTransform ? s.SetControl( 0, c, sel, x, t ) : s.SetControl( 0, c, sel, lr, t );
+				}
+				s.EndUndo();
+				break;
+			}
+			s.Evaluate( t );
+			std::vector<CurveKey> keys = s.Keys( 0, v );
+			for ( size_t k = 1; k < keys.size(); ++k )
+				CHECK( keys[k].time >= keys[k - 1].time );
+		}
+		std::string after = Bytes( s );
+		while ( s.Undo() ) {}
+		bool bUndone = true;
+		std::string why;
+		{
+			// New empty attributes may stay behind, so compare what the original had
+			DmxDocument a, b;
+			std::string now = Bytes( s );
+			CHECK( a.Load( before.data(), before.size() ) && b.Load( now.data(), now.size() ) );
+			std::map<DmxGuid, DmxElement *> old;
+			for ( size_t i = 0; i < a.ElementCount(); ++i )
+				old[ a.ElementAt( i )->id ] = a.ElementAt( i );
+			bUndone = a.ElementCount() == b.ElementCount();
+			for ( size_t i = 0; i < b.ElementCount() && bUndone; ++i )
+			{
+				DmxElement *o = old[ b.ElementAt( i )->id ];
+				for ( size_t k = 0; o && k < o->attrs.size(); ++k )
+				{
+					const DmxAttr *n = b.ElementAt( i )->Find( o->attrs[k].name.c_str() );
+					bUndone = bUndone && n && SameValue( o->attrs[k], *n, why );
+				}
+				bUndone = bUndone && o;
+			}
+		}
+		CHECK( bUndone );
+		if ( !bUndone )
+			printf( "  round %d: %s\n", nRound, why.c_str() );
+		while ( s.Redo() ) {}
+		CHECK( Bytes( s ) == after );
+	}
 }
 
 static void TestFuzz( int nRounds )
@@ -441,6 +741,24 @@ static void TestFuzz( int nRounds )
 		++nLoaded;
 		for ( int t = 0; t < 4; ++t )
 			s.Evaluate( SecondsToTime( t * 3.7 ) );
+		// and it has to survive being edited
+		for ( int n = 0; n < (int)s.Shots().size(); ++n )
+		{
+			std::vector<AnimSet> sets = s.AnimSets( n );
+			TimeSelection sel = { 0, 1000, 50000, 60000 };
+			for ( size_t a = 0; a < sets.size(); ++a )
+			{
+				for ( size_t c = 0; c < sets[a].root.controls.size(); ++c )
+				{
+					s.ApplyPreset( n, sets[a].root.controls[c], sel, rand() % PRESET_COUNT, 2000, 1.0f );
+					s.Curves( n, sets[a].root.controls[c] );
+				}
+			}
+			s.AddLight( n, "l" );
+		}
+		if ( rand() % 2 )
+			s.SplitShot( 0, 20000 );
+		while ( s.Undo() ) {}
 		std::string out;
 		s.doc.SaveBinary( out );
 		s.doc.SaveKeyValues2( out );
@@ -507,6 +825,12 @@ int main( int argc, char **argv )
 	TestOperators();
 	TestExpressions();
 	TestCurves();
+	TestEuler();
+	TestAnimSets();
+	TestMotionEditing();
+	TestGraph();
+	TestShots();
+	TestRandomEdits( 100 );
 	TestFuzz( argc > 1 ? atoi( argv[1] ) : 2000 );
 	printf( "%d checks, %d failed\n", s_nChecks, s_nFailed );
 	return s_nFailed ? 1 : 0;

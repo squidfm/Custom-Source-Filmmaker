@@ -993,12 +993,20 @@ $Project "Client (TF)"
 	{
 		$File	"$SRCDIR\game\client\sfm\sfm_client.cpp"
 		$File	"$SRCDIR\game\client\sfm\sfm_client.h"
-		$File	"$SRCDIR\game\client\sfm\sfm_panel.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_ui.h"
+		$File	"$SRCDIR\game\client\sfm\sfm_editor.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_workspace.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_viewport.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_animset.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_timeline.cpp"
+		$File	"$SRCDIR\game\client\sfm\sfm_dialogs.cpp"
 
 		// The engine-free part. Doesn't know about cbase.h.
 		$File	"$SRCDIR\sfm\dmx.cpp" \
 				"$SRCDIR\sfm\expression.cpp" \
-				"$SRCDIR\sfm\session.cpp"
+				"$SRCDIR\sfm\session.cpp" \
+				"$SRCDIR\sfm\authoring.cpp" \
+				"$SRCDIR\sfm\editing.cpp"
 		{
 			$Configuration
 			{
@@ -1010,6 +1018,7 @@ $Project "Client (TF)"
 		}
 		$File	"$SRCDIR\sfm\dmx.h"
 		$File	"$SRCDIR\sfm\session.h"
+		$File	"$SRCDIR\sfm\session_internal.h"
 	}
 
 	$Folder "Useful non-source files" [!$ANALYZE && !$BUILDBOT && !$SOURCESDK]

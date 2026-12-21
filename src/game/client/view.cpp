@@ -712,7 +712,14 @@ void CViewRender::SetUpViews()
 	ToolFramework_SetupEngineView( viewEye.origin, viewEye.angles, viewEye.fov );
 
 #ifdef SFM_DLL
-	SFM_OverrideView( viewEye.origin, viewEye.angles, viewEye.fov );
+	// Everything that isn't drawn per viewport, like sound, goes by the first one
+	SFMView_t sfmViews[ SFM_MAX_VIEWS ];
+	if ( SFM_GetViews( sfmViews ) > 0 )
+	{
+		viewEye.origin = sfmViews[0].origin;
+		viewEye.angles = sfmViews[0].angles;
+		viewEye.fov = sfmViews[0].fov;
+	}
 #endif
 
 	if ( engine->IsPlayingDemo() )
@@ -1209,7 +1216,26 @@ void CViewRender::Render( vrect_t *rect )
 			flags |= RENDERVIEW_SUPPRESSMONITORRENDERING;
 		}
 
+#ifdef SFM_DLL
+		// The world goes into the viewports of the workspace. No HUD, no weapon in hand.
+		SFMView_t sfmViews[ SFM_MAX_VIEWS ];
+		int nViews = SFM_GetViews( sfmViews );
+		{
+			CMatRenderContextPtr pRenderContext( materials );
+			pRenderContext->ClearColor3ub( 0, 0, 0 );
+			pRenderContext->ClearBuffers( true, true, true );
+		}
+		for ( int i = 0; i < nViews; ++i )
+		{
+			CViewSetup setup = viewEye;
+			SFM_ApplyView( sfmViews[i], setup );
+			RenderView( setup, nClearFlags, 0 );
+			if ( i == 0 )
+				SFM_OnViewRendered( setup );
+		}
+#else
 	    RenderView( viewEye, nClearFlags, flags );
+#endif
 
 		if ( UseVR() )
 		{

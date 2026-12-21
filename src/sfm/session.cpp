@@ -4,6 +4,7 @@
 //
 //==============================================//
 #include "session.h"
+#include "session_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -38,12 +39,31 @@ Vec3 QuatRotate( const Quat &q, const Vec3 &v )
 		v.z + q.w * tz + q.x * ty - q.y * tx );
 }
 
-static Quat Normalized( const Quat &q )
+Quat Normalized( const Quat &q )
 {
 	float l = sqrtf( q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w );
 	if ( !( l > 1e-12f ) )
 		return Quat();
 	return Quat( q.x / l, q.y / l, q.z / l, q.w / l );
+}
+
+Vec3 QuatToEuler( const Quat &q )
+{
+	const float deg = 57.2957795131f;
+	float s = 2.0f * ( q.w * q.y - q.x * q.z );
+	return Vec3(
+		atan2f( 2.0f * ( q.y * q.z + q.w * q.x ), 1.0f - 2.0f * ( q.x * q.x + q.y * q.y ) ) * deg,
+		asinf( s < -1.0f ? -1.0f : ( s > 1.0f ? 1.0f : s ) ) * deg,
+		atan2f( 2.0f * ( q.x * q.y + q.w * q.z ), 1.0f - 2.0f * ( q.y * q.y + q.z * q.z ) ) * deg );
+}
+
+Quat EulerToQuat( const Vec3 &e )
+{
+	const float half = 0.01745329252f * 0.5f;
+	float sr = sinf( e.x * half ), cr = cosf( e.x * half );
+	float sp = sinf( e.y * half ), cp = cosf( e.y * half );
+	float sy = sinf( e.z * half ), cy = cosf( e.z * half );
+	return Quat( sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy );
 }
 
 Quat QuatSlerp( const Quat &a, const Quat &bIn, float t )
@@ -74,7 +94,16 @@ Transform Concat( const Transform &p, const Transform &l )
 	return r;
 }
 
-static Transform ReadTransform( const DmxElement *e )
+Transform Inverse( const Transform &t )
+{
+	Transform r;
+	r.rot = Quat( -t.rot.x, -t.rot.y, -t.rot.z, t.rot.w );
+	Vec3 v = QuatRotate( r.rot, t.pos );
+	r.pos = Vec3( -v.x, -v.y, -v.z );
+	return r;
+}
+
+Transform ReadTransform( const DmxElement *e )
 {
 	Transform t;
 	if ( e )
@@ -89,47 +118,8 @@ static Transform ReadTransform( const DmxElement *e )
 }
 
 //-----------------------------------------------------------------------------
-// Time frames. Clips map their parent's time to their own.
-//-----------------------------------------------------------------------------
-struct TimeFrame
-{
-	int		start, duration, offset;
-	float	scale;
-
-	explicit TimeFrame( const DmxElement *pClip ) : start( 0 ), duration( 0 ), offset( 0 ), scale( 1.0f )
-	{
-		const DmxElement *tf = pClip ? pClip->Elem( "timeFrame" ) : NULL;
-		if ( tf )
-		{
-			start = tf->Int( "start" );
-			duration = tf->Int( "duration" );
-			offset = tf->Int( "offset" );
-			scale = tf->Float( "scale", 1.0f );
-		}
-	}
-
-	int ToChild( int t ) const
-	{
-		double fl = (double)( t - start ) * scale;
-		return (int)floor( fl + 0.5 ) + offset;
-	}
-};
-
-static DmxElement *CreateTimeFrame( DmxDocument &doc, int nStart, int nDuration )
-{
-	DmxElement *tf = doc.Create( "DmeTimeFrame", "unnamed" );
-	tf->SetTime( "start", nStart );
-	tf->SetTime( "duration", nDuration );
-	tf->SetTime( "offset", 0 );
-	tf->SetFloat( "scale", 1.0f );
-	return tf;
-}
-
-//-----------------------------------------------------------------------------
 // Compiled animation of one shot
 //-----------------------------------------------------------------------------
-enum { CHANNEL_OFF, CHANNEL_PASS, CHANNEL_RECORD, CHANNEL_PLAY };
-
 struct Session::Playback		// a channel playing its log
 {
 	TimeFrame		clip;		// channels clip, maps shot time to log time
@@ -201,37 +191,18 @@ static void CopyValue( const DmxAttr *pFrom, int nFrom, DmxAttr *pTo, int nTo )
 	}
 }
 
-// Curve ids from public/interpolatortypes.h
-enum { CURVE_DEFAULT = 0, CURVE_CATMULL_NX = 1, CURVE_EASE_IN = 2, CURVE_EASE_OUT = 3, CURVE_EASE_INOUT = 4,
-	CURVE_LINEAR = 6, CURVE_HOLD = 15 };
-
-void Session::Playback::Run( int nShotTime ) const
+void SampleFloats( const DmxAttr *times, const DmxAttr *values, const DmxAttr *curves, int t, float *pOut )
 {
+	int nBase = values->BaseType(), nComp = DmxAttr::Components( nBase );
 	int nKeys = std::min( (int)times->ints.size(), values->Count() );
-	if ( nKeys <= 0 )
-	{
-		if ( fallback )
-			CopyValue( fallback, 0, to, toIndex );
-		return;
-	}
-
-	int t = clip.ToChild( nShotTime );
 	const int32_t *pTimes = &times->ints[0];
 	int hi = (int)( std::upper_bound( pTimes, pTimes + nKeys, t ) - pTimes );
-	if ( hi == 0 )
+	int lo = std::max( hi - 1, 0 );
+	if ( hi == 0 || hi >= nKeys || pTimes[lo] == t )
 	{
-		CopyValue( values, 0, to, toIndex );
+		std::copy( &values->floats[ lo * nComp ], &values->floats[ lo * nComp ] + nComp, pOut );
 		return;
 	}
-	int lo = hi - 1;
-	int nBase = values->BaseType();
-	if ( hi >= nKeys || pTimes[lo] == t || !( DmxAttr::UsesFloats( nBase ) || nBase == DMX_COLOR ) )
-	{
-		CopyValue( values, lo, to, toIndex );	// past the end, exactly on a key, or a type that steps
-		return;
-	}
-	if ( to->BaseType() != nBase || toIndex < 0 || toIndex >= to->Count() )
-		return;
 
 	float f = (float)( (double)( t - pTimes[lo] ) / ( (double)pTimes[hi] - pTimes[lo] ) );
 	int nCurve = CURVE_LINEAR;
@@ -250,40 +221,49 @@ void Session::Playback::Run( int nShotTime ) const
 		f = 1.0f - sinf( ( 1.0f - f ) * 1.57079632679f );
 	else if ( nCurve == CURVE_EASE_INOUT )
 		f = f * f * ( 3.0f - 2.0f * f );
-
-	int nComp = DmxAttr::Components( nBase );
-	if ( nBase == DMX_COLOR )
-	{
-		for ( int i = 0; i < nComp; ++i )
-		{
-			float a = (float)values->ints[ lo * nComp + i ], b = (float)values->ints[ hi * nComp + i ];
-			to->ints[ toIndex * nComp + i ] = (int)( a + ( b - a ) * f + 0.5f );
-		}
-		return;
-	}
+	bool bSpline = nCurve == CURVE_DEFAULT || nCurve == CURVE_CATMULL_NX;
 
 	const float *a = &values->floats[ lo * nComp ];
 	const float *b = &values->floats[ hi * nComp ];
-	float *pOut = &to->floats[ toIndex * nComp ];
-	if ( nBase == DMX_QUATERNION )
+	if ( nBase == DMX_QUATERNION && !bSpline )
 	{
 		Quat q = QuatSlerp( Quat( a[0], a[1], a[2], a[3] ), Quat( b[0], b[1], b[2], b[3] ), f );
 		pOut[0] = q.x; pOut[1] = q.y; pOut[2] = q.z; pOut[3] = q.w;
 		return;
 	}
-	if ( nCurve == CURVE_DEFAULT || nCurve == CURVE_CATMULL_NX )
+	if ( bSpline )
 	{
 		// Catmull-Rom through the neighbouring keys, with tangents scaled for uneven spacing
 		int p = lo > 0 ? lo - 1 : lo, n = hi + 1 < nKeys ? hi + 1 : hi;
 		const float *pp = &values->floats[ p * nComp ];
 		const float *pn = &values->floats[ n * nComp ];
+		float sp = 1.0f, sb = 1.0f, sn = 1.0f;
+		if ( nBase == DMX_QUATERNION )
+		{
+			// q and -q are the same rotation; pick signs so that the four keys lie close together
+			float db = 0, dp = 0, dn = 0;
+			for ( int i = 0; i < 4; ++i )
+			{
+				db += a[i] * b[i];
+				dp += a[i] * pp[i];
+				dn += b[i] * pn[i];
+			}
+			sb = db < 0 ? -1.0f : 1.0f;
+			sp = dp < 0 ? -1.0f : 1.0f;
+			sn = dn < 0 ? -sb : sb;
+		}
 		float dt = (float)( pTimes[hi] - pTimes[lo] );
 		float f2 = f * f, f3 = f2 * f;
 		for ( int i = 0; i < nComp; ++i )
 		{
-			float m0 = ( b[i] - pp[i] ) * dt / (float)( pTimes[hi] - pTimes[p] );
-			float m1 = ( pn[i] - a[i] ) * dt / (float)( pTimes[n] - pTimes[lo] );
-			pOut[i] = ( 2 * f3 - 3 * f2 + 1 ) * a[i] + ( f3 - 2 * f2 + f ) * m0 + ( 3 * f2 - 2 * f3 ) * b[i] + ( f3 - f2 ) * m1;
+			float m0 = ( sb * b[i] - sp * pp[i] ) * dt / (float)( pTimes[hi] - pTimes[p] );
+			float m1 = ( sn * pn[i] - a[i] ) * dt / (float)( pTimes[n] - pTimes[lo] );
+			pOut[i] = ( 2 * f3 - 3 * f2 + 1 ) * a[i] + ( f3 - 2 * f2 + f ) * m0 + ( 3 * f2 - 2 * f3 ) * sb * b[i] + ( f3 - f2 ) * m1;
+		}
+		if ( nBase == DMX_QUATERNION )
+		{
+			Quat q = Normalized( Quat( pOut[0], pOut[1], pOut[2], pOut[3] ) );
+			pOut[0] = q.x; pOut[1] = q.y; pOut[2] = q.z; pOut[3] = q.w;
 		}
 		return;
 	}
@@ -291,10 +271,48 @@ void Session::Playback::Run( int nShotTime ) const
 		pOut[i] = a[i] + ( b[i] - a[i] ) * f;
 }
 
+void Session::Playback::Run( int nShotTime ) const
+{
+	int nKeys = std::min( (int)times->ints.size(), values->Count() );
+	if ( nKeys <= 0 )
+	{
+		if ( fallback )
+			CopyValue( fallback, 0, to, toIndex );
+		return;
+	}
+
+	int t = clip.ToChild( nShotTime );
+	int nBase = values->BaseType();
+	if ( DmxAttr::UsesFloats( nBase ) )
+	{
+		int nComp = DmxAttr::Components( nBase );
+		if ( to->BaseType() == nBase && toIndex >= 0 && toIndex < to->Count() )
+			SampleFloats( times, values, curves, t, &to->floats[ toIndex * nComp ] );
+		return;
+	}
+
+	const int32_t *pTimes = &times->ints[0];
+	int hi = (int)( std::upper_bound( pTimes, pTimes + nKeys, t ) - pTimes );
+	int lo = std::max( hi - 1, 0 );
+	if ( nBase != DMX_COLOR || hi == 0 || hi >= nKeys )
+	{
+		CopyValue( values, lo, to, toIndex );	// these types step from key to key
+		return;
+	}
+	if ( to->BaseType() != nBase || toIndex < 0 || toIndex >= to->Count() )
+		return;
+	float f = (float)( (double)( t - pTimes[lo] ) / ( (double)pTimes[hi] - pTimes[lo] ) );
+	for ( int i = 0; i < 4; ++i )
+	{
+		float a = (float)values->ints[ lo * 4 + i ], b = (float)values->ints[ hi * 4 + i ];
+		to->ints[ toIndex * 4 + i ] = (int)( a + ( b - a ) * f + 0.5f );
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Session
 //-----------------------------------------------------------------------------
-Session::Session() : m_duration( 0 ), m_active( -1 )
+Session::Session() : m_duration( 0 ), m_active( -1 ), m_undoDepth( 0 ), m_revision( 0 ), m_clipsShot( -1 )
 {
 	m_camera = CameraState();
 	m_camera.fov = 75.0f;
@@ -306,8 +324,6 @@ Session::~Session()
 		delete m_programs[i];
 }
 
-static bool IsType( const DmxElement *e, const char *psz ) { return e && e->type == psz; }
-
 bool Session::Attach()
 {
 	for ( size_t i = 0; i < m_programs.size(); ++i )
@@ -318,6 +334,9 @@ bool Session::Attach()
 	m_models.clear();
 	m_lights.clear();
 	m_unsupported.clear();
+	m_clips.clear();
+	m_clipsShot = -1;
+	++m_revision;
 	m_duration = 0;
 	m_active = -1;
 	m_camera.valid = false;
@@ -739,6 +758,37 @@ void Session::GatherScene( const DmxElement *pDag, const Transform &parent, bool
 	}
 }
 
+static bool FindInTree( const DmxElement *pDag, const Transform &parent, const DmxElement *pWanted, Transform &out, int nDepth )
+{
+	if ( !pDag || nDepth > 256 )
+		return false;
+	Transform world = Concat( parent, ReadTransform( pDag->Elem( "transform" ) ) );
+	if ( pDag == pWanted )
+	{
+		out = world;
+		return true;
+	}
+	if ( pDag->type == "DmeGameModel" )
+		return false;
+	const std::vector<DmxElement *> &children = pDag->Elems( "children" );
+	for ( size_t i = 0; i < children.size(); ++i )
+	{
+		if ( FindInTree( children[i], world, pWanted, out, nDepth + 1 ) )
+			return true;
+	}
+	return false;
+}
+
+bool Session::WorldTransform( const DmxElement *pDag, Transform &world ) const
+{
+	if ( m_active < 0 || !pDag )
+		return false;
+	if ( FindInTree( m_shots[ m_active ].clip->Elem( "scene" ), Transform(), pDag, world, 0 ) )
+		return true;
+	world = ReadTransform( pDag->Elem( "transform" ) );
+	return true;
+}
+
 // "bone 12 (bip_head)" -> bip_head
 static std::string BoneName( const std::string &s )
 {
@@ -784,392 +834,6 @@ void Session::GatherModel( DmxElement *e, const Transform &world, bool bVisible 
 		if ( flexes[i] )
 			m.flexes.push_back( std::make_pair( flexes[i]->name, flexes[i]->Float( "flexWeight" ) ) );
 	}
-}
-
-//-----------------------------------------------------------------------------
-// Authoring
-//-----------------------------------------------------------------------------
-static DmxElement *CreateTransform( DmxDocument &doc, const std::string &name, const Transform &t )
-{
-	DmxElement *e = doc.Create( "DmeTransform", name );
-	const float p[3] = { t.pos.x, t.pos.y, t.pos.z };
-	const float r[4] = { t.rot.x, t.rot.y, t.rot.z, t.rot.w };
-	e->SetVec( "position", DMX_VECTOR3, p );
-	e->SetVec( "orientation", DMX_QUATERNION, r );
-	return e;
-}
-
-static DmxElement *CreateDag( DmxDocument &doc, const char *pszType, const std::string &name, const Transform &t )
-{
-	DmxElement *e = doc.Create( pszType, name );
-	e->SetElem( "transform", CreateTransform( doc, name, t ) );
-	e->SetElem( "shape", NULL );
-	e->SetBool( "visible", true );
-	e->Array( "children", DMX_ELEMENT );
-	return e;
-}
-
-static DmxElement *CreateTrackGroup( DmxDocument &doc, const char *pszName )
-{
-	DmxElement *g = doc.Create( "DmeTrackGroup", pszName );
-	g->Array( "tracks", DMX_ELEMENT );
-	g->SetBool( "visible", true );
-	g->SetBool( "mute", false );
-	return g;
-}
-
-static DmxElement *CreateTrack( DmxDocument &doc, const char *pszName, int nClipType )
-{
-	DmxElement *t = doc.Create( "DmeTrack", pszName );
-	t->Array( "children", DMX_ELEMENT );
-	t->SetBool( "collapsed", true );
-	t->SetBool( "mute", false );
-	t->SetBool( "synched", true );
-	t->SetInt( "clipType", nClipType );
-	t->SetFloat( "volume", 1.0f );
-	return t;
-}
-
-enum { CLIP_CHANNELS = 0, CLIP_SOUND = 1, CLIP_FX = 2, CLIP_FILM = 3 };	// DmeClipType_t
-
-static DmxElement *CreateFilmClip( DmxDocument &doc, const std::string &name, const std::string &map, int nStart, int nDuration )
-{
-	DmxElement *c = doc.Create( "DmeFilmClip", name );
-	c->SetElem( "timeFrame", CreateTimeFrame( doc, nStart, nDuration ) );
-	c->SetBool( "mute", false );
-	c->Array( "trackGroups", DMX_ELEMENT );
-	c->SetElem( "materialOverlay", NULL );
-	c->SetStr( "mapname", map );
-	c->SetElem( "camera", NULL );
-	c->Array( "monitorCameras", DMX_ELEMENT );
-	c->SetElem( "scene", NULL );
-	c->Array( "operators", DMX_ELEMENT );
-	c->SetElem( "subClipTrackGroup", NULL );
-	c->Array( "animationSets", DMX_ELEMENT );
-	return c;
-}
-
-void Session::CreateNew( const std::string &name, const std::string &mapName, int nDuration )
-{
-	// Replaces the document's contents by loading an empty one, which also resets the header
-	static const char s_Empty[] =
-		"<!-- dmx encoding keyvalues2 1 format sfm_session 20 -->\n"
-		"\"DmElement\" { \"name\" \"string\" \"session\" \"activeClip\" \"element\" \"\" "
-		"\"miscBin\" \"element_array\" [ ] \"cameraBin\" \"element_array\" [ ] \"clipBin\" \"element_array\" [ ] }";
-	doc.Load( s_Empty, sizeof( s_Empty ) - 1 );
-
-	DmxElement *movie = CreateFilmClip( doc, name, mapName, 0, 0 );
-	DmxElement *film = CreateTrackGroup( doc, "subClipTrackGroup" );
-	film->Append( "tracks", CreateTrack( doc, "Film", CLIP_FILM ) );
-	movie->SetElem( "subClipTrackGroup", film );
-	DmxElement *sound = CreateTrackGroup( doc, "Sound" );
-	sound->Append( "tracks", CreateTrack( doc, "Dialog", CLIP_SOUND ) );
-	sound->Append( "tracks", CreateTrack( doc, "Music", CLIP_SOUND ) );
-	sound->Append( "tracks", CreateTrack( doc, "Effects", CLIP_SOUND ) );
-	movie->Append( "trackGroups", sound );
-	doc.root->SetElem( "activeClip", movie );
-	doc.root->Append( "clipBin", movie );
-	Attach();
-	AddShot( "shot1", mapName, nDuration );
-}
-
-int Session::AddShot( const std::string &name, const std::string &mapName, int nDuration )
-{
-	DmxElement *movie = doc.root ? doc.root->Elem( "activeClip" ) : NULL;
-	DmxElement *film = movie ? movie->Elem( "subClipTrackGroup" ) : NULL;
-	if ( !film || film->Elems( "tracks" ).empty() || nDuration <= 0 )
-		return -1;
-
-	int nStart = 0;
-	for ( size_t i = 0; i < m_shots.size(); ++i )
-		nStart = std::max( nStart, m_shots[i].start + m_shots[i].duration );
-
-	DmxElement *shot = CreateFilmClip( doc, name, mapName, nStart, nDuration );
-	DmxElement *scene = CreateDag( doc, "DmeDag", "scene", Transform() );
-	DmxElement *cameras = CreateDag( doc, "DmeDag", "Cameras", Transform() );
-	DmxElement *camera = CreateDag( doc, "DmeCamera", "camera1", Transform() );
-	camera->SetFloat( "fieldOfView", 75.0f );
-	camera->SetFloat( "zNear", 3.0f );
-	camera->SetFloat( "zFar", 28400.0f );
-	camera->SetFloat( "focalDistance", 72.0f );
-	camera->SetFloat( "aperture", 0.2f );
-	camera->SetFloat( "shutterSpeed", 1.0f / 48.0f );
-	camera->SetFloat( "toneMapScale", 1.0f );
-	camera->SetFloat( "bloomScale", 0.0f );
-	cameras->Append( "children", camera );
-	scene->Append( "children", cameras );
-	shot->SetElem( "scene", scene );
-	shot->SetElem( "camera", camera );
-
-	DmxElement *group = CreateTrackGroup( doc, "channelTrackGroup" );
-	group->Append( "tracks", CreateTrack( doc, "animSetEditorChannels", CLIP_CHANNELS ) );
-	shot->Append( "trackGroups", group );
-
-	film->Elems( "tracks" )[0]->Append( "children", shot );
-	movie->Elem( "timeFrame" )->SetTime( "duration", nStart + nDuration );
-	Attach();
-	return (int)m_shots.size() - 1;
-}
-
-static DmxElement *SceneGroup( DmxDocument &doc, DmxElement *pShot, const char *pszName )
-{
-	DmxElement *scene = pShot->Elem( "scene" );
-	if ( !scene )
-	{
-		scene = CreateDag( doc, "DmeDag", "scene", Transform() );
-		pShot->SetElem( "scene", scene );
-	}
-	const std::vector<DmxElement *> &children = scene->Elems( "children" );
-	for ( size_t i = 0; i < children.size(); ++i )
-	{
-		if ( children[i] && children[i]->name == pszName )
-			return children[i];
-	}
-	DmxElement *g = CreateDag( doc, "DmeDag", pszName, Transform() );
-	scene->Append( "children", g );
-	return g;
-}
-
-DmxElement *Session::AddModel( int nShot, const std::string &modelName, const std::vector<BoneState> &bones )
-{
-	if ( nShot < 0 || nShot >= (int)m_shots.size() )
-		return NULL;
-	std::string name = modelName;
-	size_t slash = name.find_last_of( "/\\" );
-	if ( slash != std::string::npos )
-		name = name.substr( slash + 1 );
-	if ( name.size() > 4 && name.compare( name.size() - 4, 4, ".mdl" ) == 0 )
-		name.resize( name.size() - 4 );
-
-	DmxElement *m = CreateDag( doc, "DmeGameModel", name, Transform() );
-	m->SetStr( "modelName", modelName );
-	m->SetInt( "skin", 0 );
-	m->SetInt( "body", 0 );
-	m->SetInt( "sequence", 0 );
-	m->SetInt( "flags", 0 );
-	m->Array( "flexWeights", DMX_FLOAT );
-	m->Array( "globalFlexControllers", DMX_ELEMENT );
-	m->Array( "bones", DMX_ELEMENT );
-	for ( size_t i = 0; i < bones.size(); ++i )
-	{
-		char sz[300];
-		snprintf( sz, sizeof( sz ), "bone %d (%s)", (int)i, bones[i].name.c_str() );
-		m->Append( "bones", CreateTransform( doc, sz, bones[i].local ) );
-	}
-	SceneGroup( doc, m_shots[ nShot ].clip, "Models" )->Append( "children", m );
-	Attach();
-	return m;
-}
-
-DmxElement *Session::AddLight( int nShot, const std::string &name )
-{
-	if ( nShot < 0 || nShot >= (int)m_shots.size() )
-		return NULL;
-	DmxElement *l = CreateDag( doc, "DmeProjectedLight", name, Transform() );
-	l->SetColor( "color", 255, 255, 255, 255 );
-	l->SetFloat( "intensity", 1000.0f );
-	l->SetFloat( "constantAttenuation", 0.0f );
-	l->SetFloat( "linearAttenuation", 0.0f );
-	l->SetFloat( "quadraticAttenuation", 1500.0f );
-	l->SetFloat( "minDistance", 10.0f );
-	l->SetFloat( "maxDistance", 1000.0f );
-	l->SetFloat( "horizontalFOV", 45.0f );
-	l->SetFloat( "verticalFOV", 45.0f );
-	l->SetBool( "castsShadows", true );
-	l->SetFloat( "shadowDepthBias", 0.0005f );
-	l->SetFloat( "shadowSlopeScaleDepthBias", 2.0f );
-	l->SetFloat( "shadowFilterSize", 3.0f );
-	l->SetFloat( "shadowAtten", 0.0f );
-	l->SetStr( "texture", "effects/flashlight001" );
-	SceneGroup( doc, m_shots[ nShot ].clip, "Lights" )->Append( "children", l );
-	Attach();
-	return l;
-}
-
-static const struct { int type; const char *log; const char *layer; } s_LogTypes[] =
-{
-	{ DMX_FLOAT,		"DmeFloatLog",		"DmeFloatLogLayer" },
-	{ DMX_VECTOR3,		"DmeVector3Log",	"DmeVector3LogLayer" },
-	{ DMX_QUATERNION,	"DmeQuaternionLog",	"DmeQuaternionLogLayer" },
-};
-
-DmxElement *Session::FindOrCreateChannel( int nShot, DmxElement *pTarget, const char *pszAttr, int nBaseType )
-{
-	DmxElement *pShot = m_shots[ nShot ].clip;
-	DmxElement *pTrack = NULL;
-	const std::vector<DmxElement *> &groups = pShot->Elems( "trackGroups" );
-	for ( size_t g = 0; g < groups.size(); ++g )
-	{
-		const std::vector<DmxElement *> empty;
-		const std::vector<DmxElement *> &tracks = groups[g] ? groups[g]->Elems( "tracks" ) : empty;
-		for ( size_t t = 0; t < tracks.size(); ++t )
-		{
-			if ( !tracks[t] )
-				continue;
-			if ( tracks[t]->name == "animSetEditorChannels" )
-				pTrack = tracks[t];
-			const std::vector<DmxElement *> &clips = tracks[t]->Elems( "children" );
-			for ( size_t c = 0; c < clips.size(); ++c )
-			{
-				if ( !IsType( clips[c], "DmeChannelsClip" ) )
-					continue;
-				const std::vector<DmxElement *> &channels = clips[c]->Elems( "channels" );
-				for ( size_t k = 0; k < channels.size(); ++k )
-				{
-					if ( channels[k] && channels[k]->Elem( "toElement" ) == pTarget && channels[k]->Str( "toAttribute" ) == pszAttr )
-						return channels[k];
-				}
-			}
-		}
-	}
-
-	if ( !pTrack )
-	{
-		DmxElement *group = CreateTrackGroup( doc, "channelTrackGroup" );
-		pTrack = CreateTrack( doc, "animSetEditorChannels", CLIP_CHANNELS );
-		group->Append( "tracks", pTrack );
-		pShot->Append( "trackGroups", group );
-	}
-
-	const char *pszLog = NULL, *pszLayer = NULL;
-	for ( size_t i = 0; i < sizeof( s_LogTypes ) / sizeof( s_LogTypes[0] ); ++i )
-	{
-		if ( s_LogTypes[i].type == nBaseType )
-		{
-			pszLog = s_LogTypes[i].log;
-			pszLayer = s_LogTypes[i].layer;
-		}
-	}
-	if ( !pszLog )
-		return NULL;
-
-	// One channels clip per animated object, spanning the whole shot
-	TimeFrame shot( pShot );
-	DmxElement *clip = NULL;
-	const std::vector<DmxElement *> &clips = pTrack->Elems( "children" );
-	for ( size_t c = 0; c < clips.size(); ++c )
-	{
-		if ( IsType( clips[c], "DmeChannelsClip" ) && clips[c]->name == pTarget->name )
-			clip = clips[c];
-	}
-	if ( !clip )
-	{
-		clip = doc.Create( "DmeChannelsClip", pTarget->name );
-		clip->SetElem( "timeFrame", CreateTimeFrame( doc, 0, shot.duration ) );
-		clip->SetBool( "mute", false );
-		clip->Array( "channels", DMX_ELEMENT );
-		pTrack->Append( "children", clip );
-	}
-
-	std::string name = pTarget->name + "_" + pszAttr;
-	DmxElement *layer = doc.Create( pszLayer, name );
-	layer->Array( "times", DMX_TIME );
-	layer->Array( "curvetypes", DMX_INT );
-	layer->Array( "values", nBaseType );
-	DmxElement *log = doc.Create( pszLog, name );
-	log->Append( "layers", layer );
-	log->SetElem( "curveinfo", NULL );
-	log->SetBool( "usedefaultvalue", false );
-	log->Get( "defaultvalue", nBaseType );
-
-	DmxElement *ch = doc.Create( "DmeChannel", name );
-	ch->SetElem( "fromElement", NULL );
-	ch->SetStr( "fromAttribute", "" );
-	ch->SetInt( "fromIndex", 0 );
-	ch->SetElem( "toElement", pTarget );
-	ch->SetStr( "toAttribute", pszAttr );
-	ch->SetInt( "toIndex", 0 );
-	ch->SetInt( "mode", CHANNEL_PLAY );
-	ch->SetElem( "log", log );
-	clip->Append( "channels", ch );
-
-	Attach();
-	return ch;
-}
-
-bool Session::SetKey( int nShot, DmxElement *pTarget, const char *pszAttr, int nBaseType, int nTime, const float *pValue )
-{
-	if ( nShot < 0 || nShot >= (int)m_shots.size() || !pTarget )
-		return false;
-	const Shot &shot = m_shots[ nShot ];
-	if ( nTime < shot.start || nTime > shot.start + shot.duration )
-		return false;
-	const DmxElement *pShot = shot.clip;
-	const DmxAttr *pAttr = pTarget->Find( pszAttr );
-	if ( !pAttr || pAttr->type != nBaseType )
-		return false;
-
-	DmxElement *ch = FindOrCreateChannel( nShot, pTarget, pszAttr, nBaseType );
-	DmxElement *log = ch ? ch->Elem( "log" ) : NULL;
-	if ( !log || log->Elems( "layers" ).empty() || !log->Elems( "layers" ).back() )
-		return false;
-	DmxElement *layer = log->Elems( "layers" ).back();
-	DmxAttr *times = layer->Find( "times" ), *values = layer->Find( "values" );
-	if ( !times || !values || times->type != DMX_TIME + DMX_ARRAY_OFFSET || values->type != nBaseType + DMX_ARRAY_OFFSET
-		|| times->Count() != values->Count() )
-		return false;
-
-	// The channel may sit in a clip with its own time mapping
-	const DmxElement *pClip = NULL;
-	const std::vector<DmxElement *> &groups = pShot->Elems( "trackGroups" );
-	for ( size_t g = 0; g < groups.size() && !pClip; ++g )
-	{
-		if ( !groups[g] )
-			continue;
-		const std::vector<DmxElement *> &tracks = groups[g]->Elems( "tracks" );
-		for ( size_t t = 0; t < tracks.size() && !pClip; ++t )
-		{
-			if ( !tracks[t] )
-				continue;
-			const std::vector<DmxElement *> &clips = tracks[t]->Elems( "children" );
-			for ( size_t c = 0; c < clips.size() && !pClip; ++c )
-			{
-				if ( !clips[c] )
-					continue;
-				const std::vector<DmxElement *> &channels = clips[c]->Elems( "channels" );
-				if ( std::find( channels.begin(), channels.end(), ch ) != channels.end() )
-					pClip = clips[c];
-			}
-		}
-	}
-	int t = TimeFrame( pClip ).ToChild( TimeFrame( pShot ).ToChild( nTime ) );
-	if ( !pClip )
-		return false;
-
-	int nComp = DmxAttr::Components( nBaseType );
-	int i = (int)( std::lower_bound( times->ints.begin(), times->ints.end(), t ) - times->ints.begin() );
-	DmxAttr *curves = layer->Find( "curvetypes" );
-	bool bCurves = curves && curves->type == DMX_INT + DMX_ARRAY_OFFSET && (int)curves->ints.size() == times->Count() && !curves->ints.empty();
-	if ( i == times->Count() || times->ints[i] != t )
-	{
-		times->ints.insert( times->ints.begin() + i, t );
-		values->floats.insert( values->floats.begin() + i * nComp, nComp, 0.0f );
-		if ( bCurves )
-			curves->ints.insert( curves->ints.begin() + i, CURVE_DEFAULT );
-	}
-	std::copy( pValue, pValue + nComp, values->floats.begin() + i * nComp );
-	return true;
-}
-
-bool Session::KeyTransform( int nShot, DmxElement *pTransform, int nTime, const Transform &t )
-{
-	const float p[3] = { t.pos.x, t.pos.y, t.pos.z };
-	const float r[4] = { t.rot.x, t.rot.y, t.rot.z, t.rot.w };
-	return SetKey( nShot, pTransform, "position", DMX_VECTOR3, nTime, p )
-		&& SetKey( nShot, pTransform, "orientation", DMX_QUATERNION, nTime, r );
-}
-
-bool Session::KeyFloat( int nShot, DmxElement *pTarget, const char *pszAttr, int nTime, float fl )
-{
-	return SetKey( nShot, pTarget, pszAttr, DMX_FLOAT, nTime, &fl );
-}
-
-bool Session::KeyCamera( int nShot, int nTime, const Transform &t, float flFov )
-{
-	if ( nShot < 0 || nShot >= (int)m_shots.size() )
-		return false;
-	DmxElement *cam = m_shots[ nShot ].clip->Elem( "camera" );
-	return cam && KeyTransform( nShot, cam->Elem( "transform" ), nTime, t ) && KeyFloat( nShot, cam, "fieldOfView", nTime, flFov );
 }
 
 } // namespace sfm

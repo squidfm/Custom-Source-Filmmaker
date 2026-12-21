@@ -2945,6 +2945,10 @@ void CServerGameClients::ClientSetupVisibility( edict_t *pViewEntity, edict_t *p
 		fovDistanceAdjustFactor = pPlayer->GetFOVDistanceAdjustFactorForNetworking();
 	}
 
+#ifdef SFM_DLL
+	V_memset( pvs, 0xff, pvssize );		// the viewports can look anywhere in the map
+#endif
+
 	unsigned char portalBits[MAX_AREA_PORTAL_STATE_BYTES];
 	memset( portalBits, 0, sizeof( portalBits ) );
 	
@@ -2961,6 +2965,9 @@ void CServerGameClients::ClientSetupVisibility( edict_t *pViewEntity, edict_t *p
 		// Update our array of which portals are open and flush it if necessary.		
 		portalNums[iOutPortal] = pCur->m_portalNumber;
 		isOpen[iOutPortal] = pCur->UpdateVisibility( org, fovDistanceAdjustFactor, bIsOpenOnClient );
+#ifdef SFM_DLL
+		isOpen[iOutPortal] = bIsOpenOnClient = true;
+#endif
 
 #ifdef PORTAL
 		// If the client doesn't need this open, test if portals might need this area portal open

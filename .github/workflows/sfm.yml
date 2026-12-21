@@ -36,7 +36,7 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           cd src\sfm\tests
-          cl /nologo /EHsc /O2 /W3 ..\dmx.cpp ..\session.cpp ..\expression.cpp sfm_tests.cpp /Fe:%RUNNER_TEMP%\sfm_tests.exe /Fo:%RUNNER_TEMP%\ || exit /b 1
+          cl /nologo /EHsc /O2 /W3 ..\*.cpp sfm_tests.cpp /Fe:%RUNNER_TEMP%\sfm_tests.exe /Fo:%RUNNER_TEMP%\ || exit /b 1
           %RUNNER_TEMP%\sfm_tests.exe || exit /b 1
       - name: Generate the solution
         shell: cmd

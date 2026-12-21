@@ -1026,7 +1026,14 @@ void C_BasePlayer::OnDataChanged( DataUpdateType_t updateType )
 	if ( IsLocalPlayer() )
 	{
 		// Reset engine areabits pointer
+#ifdef SFM_DLL
+		// Cameras can be anywhere, so nothing is hidden because of where the player stands
+		static unsigned char s_AllOpen[ MAX( MAX_AREA_STATE_BYTES, MAX_AREA_PORTAL_STATE_BYTES ) ];
+		V_memset( s_AllOpen, 0xff, sizeof( s_AllOpen ) );
+		render->SetAreaState( s_AllOpen, s_AllOpen );
+#else
 		render->SetAreaState( m_Local.m_chAreaBits, m_Local.m_chAreaPortalBits );
+#endif
 
 		// Check for Ammo pickups.
 		for ( int i = 0; i < MAX_AMMO_TYPES; i++ )

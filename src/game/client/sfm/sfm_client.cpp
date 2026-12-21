@@ -21,35 +21,16 @@
 #include "utlbuffer.h"
 
 #include "sfm_client.h"
-#include "../../../sfm/session.h"
+#include "sfm_ui.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
 using sfm::Session;
 using sfm::DmxElement;
+using sfm::Transform;
 
 static ConVar sfm_loop( "sfm_loop", "0", FCVAR_ARCHIVE, "Start over when playback reaches the end of the session" );
-
-static inline Vector ToVector( const sfm::Vec3 &v )				{ return Vector( v.x, v.y, v.z ); }
-static inline Quaternion ToQuaternion( const sfm::Quat &q )		{ return Quaternion( q.x, q.y, q.z, q.w ); }
-
-static QAngle ToAngles( const sfm::Quat &q )
-{
-	QAngle a;
-	QuaternionAngles( ToQuaternion( q ), a );
-	return a;
-}
-
-static sfm::Transform FromView( const Vector &origin, const QAngle &angles )
-{
-	Quaternion q;
-	AngleQuaternion( angles, q );
-	sfm::Transform t;
-	t.pos = sfm::Vec3( origin.x, origin.y, origin.z );
-	t.rot = sfm::Quat( q.x, q.y, q.z, q.w );
-	return t;
-}
 
 //-----------------------------------------------------------------------------
 // A model whose pose comes from the session. Deriving from C_BaseFlex means flex
@@ -160,6 +141,44 @@ public:
 		}
 	}
 
+	// Poses in the world straight from the session, without waiting for the next frame
+	bool BoneWorld( const sfm::ModelState &m, int nBone, Transform &parent, Transform &world )
+	{
+		CStudioHdr *pHdr = GetModelPtr();
+		if ( !pHdr || !m_bMapped || nBone < 0 || nBone >= pHdr->numbones() )
+			return false;
+		int chain[ MAXSTUDIOBONES ], n = 0;
+		for ( int i = nBone; i >= 0 && n < MAXSTUDIOBONES; i = pHdr->boneParent( i ) )
+			chain[ n++ ] = i;
+		world = m.world;
+		while ( n-- > 0 )
+		{
+			parent = world;
+			int nFrom = m_BoneMap[ chain[n] ];
+			Transform local;
+			if ( nFrom >= 0 && nFrom < (int)m.bones.size() )
+				local = m.bones[ nFrom ].local;
+			else
+			{
+				const mstudiobone_t *p = pHdr->pBone( chain[n] );
+				local.pos = sfm::Vec3( p->pos.x, p->pos.y, p->pos.z );
+				local.rot = sfm::Quat( p->quat.x, p->quat.y, p->quat.z, p->quat.w );
+			}
+			world = sfm::Concat( parent, local );
+		}
+		return true;
+	}
+
+	int StudioBone( int nSessionBone ) const
+	{
+		for ( int i = 0; i < m_BoneMap.Count(); ++i )
+		{
+			if ( m_BoneMap[i] == nSessionBone )
+				return i;
+		}
+		return -1;
+	}
+
 private:
 	struct Bone_t { Vector pos; Quaternion q; };
 
@@ -224,9 +243,9 @@ class CSFMClientImpl : public CSFMClient, public CAutoGameSystemPerFrame
 {
 public:
 	CSFMClientImpl() : CAutoGameSystemPerFrame( "CSFMClientImpl" ), m_nTime( 0 ), m_flPlayTime( 0 ), m_bOpen( false ), m_bPlaying( false ),
-		m_bCamera( true ), m_bModified( false ), m_bDirty( false ), m_bLevel( false ), m_nSoundTime( 0 )
+		m_bModified( false ), m_bDirty( false ), m_bLevel( false ), m_bPlaceCameras( false ), m_bReported( false ), m_nSoundTime( 0 ), m_flNewSeconds( 0 )
 	{
-		m_szFile[0] = m_szStatus[0] = '\0';
+		m_szFile[0] = m_szStatus[0] = m_szNewMap[0] = '\0';
 		V_memset( &m_Render, 0, sizeof( m_Render ) );
 	}
 
@@ -235,45 +254,47 @@ public:
 	virtual const char	*FileName() const		{ return m_szFile; }
 	virtual bool		IsModified() const		{ return m_bModified; }
 	virtual Session		&GetSession()			{ return m_Session; }
+	virtual bool		HasWorld() const		{ return m_bLevel && engine->IsInGame(); }
 	virtual int			GetTime() const			{ return m_nTime; }
 	virtual bool		IsPlaying() const		{ return m_bPlaying; }
-	virtual bool		IsCameraActive() const	{ return m_bOpen && m_bCamera; }
 	virtual bool		IsRendering() const		{ return m_Render.active; }
 	virtual const char	*Status() const			{ return m_szStatus; }
+	virtual void		Changed()				{ m_bModified = true; m_bDirty = true; }
 
-	virtual bool New( float flSeconds );
+	virtual bool New( const char *pszMap, float flSeconds );
 	virtual bool Open( const char *pszPath );
 	virtual bool Save( const char *pszPath );
 	virtual void Close();
 	virtual void SetTime( int nTime );
 	virtual void Play( bool bPlay );
-	virtual void SetCameraActive( bool bActive );
-	virtual bool KeyCamera();
-	virtual bool StartRender( const char *pszFolder, float flFps, int nSamples, float flShutter );
+	virtual bool AddModel( const char *pszModel, const Vector &origin, const QAngle &angles );
+	virtual bool StartRender( const char *pszFolder, int nWidth, int nHeight, float flFps, int nSamples, float flShutter );
 	virtual void StopRender();
-
-	bool AddModel( const char *pszModel );
-	bool AddLight();
-	void Changed()		{ m_bModified = true; m_bDirty = true; }
-	void SetStatus( PRINTF_FORMAT_STRING const char *pszFormat, ... ) FMTFUNCTION( 2, 3 );
+	virtual void SetStatus( PRINTF_FORMAT_STRING const char *pszFormat, ... ) FMTFUNCTION( 2, 3 );
+	virtual bool ControlWorld( const sfm::Control &c, Transform &parent, Transform &world );
+	virtual bool ModelBones( const DmxElement *pModel, std::vector<Bone_t> &bones );
+	virtual bool ModelBounds( const DmxElement *pModel, Vector &mins, Vector &maxs );
 
 	// CAutoGameSystemPerFrame
-	virtual void LevelInitPostEntity()		{ m_bLevel = true; m_bDirty = true; }
+	virtual void LevelInitPostEntity();
 	virtual void LevelShutdownPreEntity()	{ StopRender(); Play( false ); ClearScene(); m_bLevel = false; }
 	virtual void Shutdown()					{ ClearScene(); }
 	virtual void Update( float frametime );
 
-	bool OverrideView( Vector &origin, QAngle &angles, float &fov );
+	int  GetViews( SFMView_t *pViews );
 	void OnViewRendered( const CViewSetup &view );
 
 private:
 	struct Puppet_t { DmxElement *element; CHandle<C_SFMPuppet> entity; char model[MAX_PATH]; bool used; };
 	struct Light_t { DmxElement *element; ClientShadowHandle_t handle; bool used; };
 
+	void Create( const char *pszMap, float flSeconds );
 	void ClearScene();
 	void SyncScene();
 	void SyncLight( const sfm::LightState &l );
-	void GotoMap();
+	bool GotoMap( const char *pszMap );
+	void PlaceCameras();
+	C_SFMPuppet *FindPuppet( const DmxElement *pModel, const sfm::ModelState **ppState );
 	void PlaySounds( int nFrom, int nTo );
 	void ReportUnsupported();
 	void FinishFrame();
@@ -285,10 +306,14 @@ private:
 	CUtlVector<Light_t>	m_Lights;
 	int					m_nTime;
 	double				m_flPlayTime;		// seconds, keeps the fractions m_nTime drops
-	bool				m_bOpen, m_bPlaying, m_bCamera, m_bModified;
+	bool				m_bOpen, m_bPlaying, m_bModified;
 	bool				m_bDirty;			// scene needs to be evaluated again
 	bool				m_bLevel;
+	bool				m_bPlaceCameras;	// put the cameras somewhere sensible once the map is there
+	bool				m_bReported;
 	int					m_nSoundTime;
+	float				m_flNewSeconds;
+	char				m_szNewMap[MAX_PATH];	// a new session is waiting for this map
 	char				m_szFile[MAX_PATH];
 	char				m_szStatus[512];
 
@@ -320,23 +345,73 @@ void CSFMClientImpl::SetStatus( const char *pszFormat, ... )
 	Msg( "SFM: %s\n", m_szStatus );
 }
 
-bool CSFMClientImpl::New( float flSeconds )
+bool CSFMClientImpl::New( const char *pszMap, float flSeconds )
 {
-	if ( !engine->IsInGame() )
-	{
-		SetStatus( "Load a map first, a new session is made for the map you are in" );
-		return false;
-	}
+	char szMap[MAX_PATH], szCurrent[MAX_PATH] = "";
+	V_FileBase( pszMap, szMap, sizeof( szMap ) );
+	if ( HasWorld() )
+		V_FileBase( engine->GetLevelName(), szCurrent, sizeof( szCurrent ) );
 	Close();
-	char szMap[MAX_PATH];
-	V_FileBase( engine->GetLevelName(), szMap, sizeof( szMap ) );
-	m_Session.CreateNew( "session", szMap, sfm::SecondsToTime( clamp( flSeconds, 0.1f, 36000.0f ) ) );
+	if ( !V_stricmp( szMap, szCurrent ) )
+	{
+		Create( szMap, flSeconds );
+		PlaceCameras();
+		return true;
+	}
+	V_strcpy_safe( m_szNewMap, szMap );
+	m_flNewSeconds = flSeconds;
+	if ( GotoMap( szMap ) )
+	{
+		SetStatus( "Loading %s", szMap );
+		return true;
+	}
+	m_szNewMap[0] = '\0';
+	return false;
+}
+
+void CSFMClientImpl::Create( const char *pszMap, float flSeconds )
+{
+	m_Session.CreateNew( "session", pszMap, sfm::SecondsToTime( clamp( flSeconds, 0.1f, 36000.0f ) ) );
+	SFMEd()->Reset();
 	m_bOpen = true;
-	m_bCamera = false;		// there's nothing to see through the camera until it has been placed
-	Changed();
-	KeyCamera();
-	SetStatus( "New %.1f second session on %s", sfm::TimeToSeconds( m_Session.Duration() ), szMap );
-	return true;
+	m_bDirty = true;
+	m_bModified = false;
+	SetStatus( "New session on %s", pszMap );
+}
+
+void CSFMClientImpl::LevelInitPostEntity()
+{
+	m_bLevel = true;
+	m_bDirty = true;
+	if ( m_szNewMap[0] )
+	{
+		Create( m_szNewMap, m_flNewSeconds );
+		m_szNewMap[0] = '\0';
+		m_bPlaceCameras = true;
+	}
+}
+
+// Starts the work cameras, and the camera of a new session, where the map maker put the intro camera or a player
+void CSFMClientImpl::PlaceCameras()
+{
+	m_bPlaceCameras = false;
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	if ( !pPlayer )
+		return;
+	Vector origin = pPlayer->EyePosition();
+	QAngle angles = pPlayer->EyeAngles();
+	angles.z = 0;
+	for ( int i = 0; i < SFM_MAX_VIEWS; ++i )
+	{
+		SFMEd()->viewports[i].workOrigin = origin;
+		SFMEd()->viewports[i].workAngles = angles;
+	}
+	if ( m_bOpen && !m_szFile[0] && !m_bModified )
+	{
+		m_Session.KeyCamera( 0, 0, FromView( origin, angles ), 60.0f );
+		m_Session.ClearUndo();
+		m_bDirty = true;
+	}
 }
 
 bool CSFMClientImpl::Open( const char *pszPath )
@@ -356,12 +431,16 @@ bool CSFMClientImpl::Open( const char *pszPath )
 		SetStatus( "Can't open %s: %s", szFull, m_Session.doc.error.c_str() );
 		return false;
 	}
+	m_Session.ClearUndo();
+	SFMEd()->Reset();
 	V_strcpy_safe( m_szFile, szFull );
 	m_bOpen = true;
-	m_bCamera = true;
 	m_bDirty = true;
+	m_bReported = false;
 	SetStatus( "Opened %s: %d shots, %.1f seconds", V_UnqualifiedFileName( szFull ), (int)m_Session.Shots().size(), sfm::TimeToSeconds( m_Session.Duration() ) );
-	GotoMap();
+	if ( !m_Session.Shots().empty() )
+		GotoMap( m_Session.Shots()[0].mapName.c_str() );
+	m_bPlaceCameras = true;
 	return true;
 }
 
@@ -411,7 +490,9 @@ void CSFMClientImpl::Close()
 	ClearScene();
 	m_bOpen = m_bModified = false;
 	m_nTime = 0;
-	m_szFile[0] = '\0';
+	m_flPlayTime = 0;
+	m_szFile[0] = m_szNewMap[0] = '\0';
+	SFMEd()->Reset();
 }
 
 void CSFMClientImpl::SetTime( int nTime )
@@ -443,38 +524,12 @@ void CSFMClientImpl::Play( bool bPlay )
 	}
 }
 
-void CSFMClientImpl::SetCameraActive( bool bActive )
-{
-	if ( !m_Render.active )
-		m_bCamera = bActive;
-}
-
-bool CSFMClientImpl::KeyCamera()
+bool CSFMClientImpl::AddModel( const char *pszModel, const Vector &origin, const QAngle &angles )
 {
 	int nShot = m_bOpen ? m_Session.ShotAt( m_nTime ) : -1;
-	if ( nShot < 0 || !engine->IsInGame() )
-		return false;
-	// MainViewOrigin is the camera itself while looking through it, which would key what is already there
-	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
-	if ( !pPlayer )
-		return false;
-	if ( !m_Session.KeyCamera( nShot, m_nTime, FromView( pPlayer->EyePosition(), pPlayer->EyeAngles() ), pPlayer->GetFOV() ) )
+	if ( nShot < 0 )
 	{
-		SetStatus( "Can't key the camera here" );
-		return false;
-	}
-	Changed();
-	SetStatus( "Camera keyed at %.2f s", sfm::TimeToSeconds( m_nTime ) );
-	return true;
-}
-
-bool CSFMClientImpl::AddModel( const char *pszModel )
-{
-	int nShot = m_bOpen ? m_Session.ShotAt( m_nTime ) : -1;
-	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
-	if ( nShot < 0 || !pPlayer )
-	{
-		SetStatus( "Open a session first" );
+		SetStatus( "Create or open a session first" );
 		return false;
 	}
 	char szModel[MAX_PATH];
@@ -482,18 +537,66 @@ bool CSFMClientImpl::AddModel( const char *pszModel )
 	V_FixSlashes( szModel, '/' );
 	V_SetExtension( szModel, ".mdl", sizeof( szModel ) );
 
-	// Straight from the model cache: the bones have to be in the session right away
+	// Straight from the model cache: bones and flexes have to be in the session right away
 	MDLHandle_t h = mdlcache->FindMDL( szModel );
 	studiohdr_t *pStudio = h != MDLHANDLE_INVALID && !mdlcache->IsErrorModel( h ) ? mdlcache->GetStudioHdr( h ) : NULL;
 	std::vector<sfm::BoneState> bones;
-	for ( int i = 0; pStudio && i < pStudio->numbones; ++i )
+	std::vector<sfm::FlexInfo> flexes;
+	if ( pStudio )
 	{
-		const mstudiobone_t *p = pStudio->pBone( i );
-		sfm::BoneState b;
-		b.name = p->pszName();
-		b.local.pos = sfm::Vec3( p->pos.x, p->pos.y, p->pos.z );
-		b.local.rot = sfm::Quat( p->quat.x, p->quat.y, p->quat.z, p->quat.w );
-		bones.push_back( b );
+		for ( int i = 0; i < pStudio->numbones; ++i )
+		{
+			const mstudiobone_t *p = pStudio->pBone( i );
+			sfm::BoneState b;
+			b.name = p->pszName();
+			b.local.pos = sfm::Vec3( p->pos.x, p->pos.y, p->pos.z );
+			b.local.rot = sfm::Quat( p->quat.x, p->quat.y, p->quat.z, p->quat.w );
+			bones.push_back( b );
+		}
+
+		// Stand like the model's first animation does; the bind pose is usually a T
+		CStudioHdr hdr( pStudio, mdlcache );
+		if ( hdr.SequencesAvailable() && hdr.GetNumSeq() > 0 )
+		{
+			float poseparam[ MAXSTUDIOPOSEPARAM ];
+			for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
+				poseparam[i] = 0.5f;
+			int nSequence = 0;
+			static const char *names[] = { "stand_melee", "ref", "idle", "stand_primary" };
+			for ( int n = 0; n < ARRAYSIZE( names ); ++n )
+			{
+				int nFound = -1;
+				for ( int i = 0; i < hdr.GetNumSeq() && nFound < 0; ++i )
+				{
+					if ( !V_stricmp( hdr.pSeqdesc( i ).pszLabel(), names[n] ) )
+						nFound = i;
+				}
+				if ( nFound >= 0 )
+				{
+					nSequence = nFound;
+					break;
+				}
+			}
+			Vector pos[ MAXSTUDIOBONES ];
+			Quaternion q[ MAXSTUDIOBONES ];
+			IBoneSetup setup( &hdr, BONE_USED_BY_ANYTHING, poseparam );
+			setup.InitPose( pos, q );
+			setup.AccumulatePose( pos, q, nSequence, 0.0f, 1.0f, 0.0f, NULL );
+			for ( int i = 0; i < (int)bones.size(); ++i )
+			{
+				bones[i].local.pos = sfm::Vec3( pos[i].x, pos[i].y, pos[i].z );
+				bones[i].local.rot = sfm::Quat( q[i].x, q[i].y, q[i].z, q[i].w );
+			}
+		}
+		for ( int i = 0; i < hdr.numflexcontrollers(); ++i )
+		{
+			mstudioflexcontroller_t *p = hdr.pFlexcontroller( (LocalFlexController_t)i );
+			sfm::FlexInfo f;
+			f.name = p->pszName();
+			f.group = p->pszType();
+			f.restValue = p->max != p->min ? clamp( -p->min / ( p->max - p->min ), 0.0f, 1.0f ) : 0.0f;
+			flexes.push_back( f );
+		}
 	}
 	if ( h != MDLHANDLE_INVALID )
 		mdlcache->Release( h );
@@ -503,38 +606,102 @@ bool CSFMClientImpl::AddModel( const char *pszModel )
 		return false;
 	}
 
-	// Stand it where the player is looking, facing the player
-	Vector vecForward;
-	pPlayer->EyeVectors( &vecForward );
-	trace_t tr;
-	UTIL_TraceLine( pPlayer->EyePosition(), pPlayer->EyePosition() + vecForward * MAX_TRACE_LENGTH, MASK_SOLID, pPlayer, COLLISION_GROUP_NONE, &tr );
-	DmxElement *e = m_Session.AddModel( nShot, szModel, bones );
+	m_Session.BeginUndo( "Add model" );
+	DmxElement *e = m_Session.AddModel( nShot, szModel, bones, flexes );
+	if ( e )
+		m_Session.KeyTransform( nShot, e->Elem( "transform" ), m_nTime, FromView( origin, angles ) );
+	m_Session.EndUndo();
 	if ( !e )
 		return false;
-	QAngle angles( 0, pPlayer->EyeAngles().y + 180.0f, 0 );
-	m_Session.KeyTransform( nShot, e->Elem( "transform" ), m_nTime, FromView( tr.endpos, angles ) );
 	Changed();
-	SetStatus( "Added %s (%d bones)", szModel, (int)bones.size() );
+	SyncScene();
+	SFMEd()->SelectByTarget( e, "rootTransform" );
+	SetStatus( "Added %s: %d bones, %d face sliders", szModel, (int)bones.size(), (int)flexes.size() );
 	return true;
 }
 
-bool CSFMClientImpl::AddLight()
+C_SFMPuppet *CSFMClientImpl::FindPuppet( const DmxElement *pModel, const sfm::ModelState **ppState )
 {
-	int nShot = m_bOpen ? m_Session.ShotAt( m_nTime ) : -1;
-	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
-	if ( nShot < 0 || !pPlayer )
+	for ( size_t i = 0; i < m_Session.Models().size(); ++i )
 	{
-		SetStatus( "Open a session first" );
-		return false;
+		if ( m_Session.Models()[i].element != pModel )
+			continue;
+		*ppState = &m_Session.Models()[i];
+		FOR_EACH_VEC( m_Puppets, k )
+		{
+			if ( m_Puppets[k].element == pModel )
+				return m_Puppets[k].entity.Get();
+		}
 	}
-	char szName[32];
-	V_sprintf_safe( szName, "light%d", (int)m_Session.Lights().size() + 1 );
-	DmxElement *e = m_Session.AddLight( nShot, szName );
-	if ( !e )
+	return NULL;
+}
+
+bool CSFMClientImpl::ControlWorld( const sfm::Control &c, Transform &parent, Transform &world )
+{
+	if ( !c.isTransform )
 		return false;
-	m_Session.KeyTransform( nShot, e->Elem( "transform" ), m_nTime, FromView( pPlayer->EyePosition(), pPlayer->EyeAngles() ) );
-	Changed();
-	SetStatus( "Added %s where you are standing", szName );
+	const DmxElement *pChannel = c.element->Elem( "positionChannel" );
+	if ( !pChannel )
+		pChannel = c.element->Elem( "orientationChannel" );
+	const DmxElement *pTransform = pChannel ? pChannel->Elem( "toElement" ) : NULL;
+	const sfm::AnimSet *pSet = NULL;
+	const std::vector<sfm::AnimSet> &sets = SFMEd()->AnimSets();
+	for ( size_t i = 0; i < sets.size() && !pSet; ++i )
+	{
+		const std::vector<DmxElement *> &controls = sets[i].element->Elems( "controls" );
+		if ( std::find( controls.begin(), controls.end(), c.element ) != controls.end() )
+			pSet = &sets[i];
+	}
+	if ( !pTransform || !pSet || !pSet->target )
+		return false;
+
+	if ( pSet->target->Elem( "transform" ) == pTransform )
+	{
+		if ( !m_Session.WorldTransform( pSet->target, world ) )
+			return false;
+		parent = sfm::Concat( world, sfm::Inverse( m_Session.ControlTransform( c ) ) );
+		return true;
+	}
+	const sfm::ModelState *pState = NULL;
+	C_SFMPuppet *pPuppet = FindPuppet( pSet->target, &pState );
+	const std::vector<DmxElement *> &bones = pSet->target->Elems( "bones" );
+	for ( size_t i = 0; pPuppet && i < bones.size(); ++i )
+	{
+		if ( bones[i] && ( bones[i] == pTransform || bones[i]->Elem( "transform" ) == pTransform ) )
+			return pPuppet->BoneWorld( *pState, pPuppet->StudioBone( (int)i ), parent, world );
+	}
+	return false;
+}
+
+bool CSFMClientImpl::ModelBones( const DmxElement *pModel, std::vector<Bone_t> &bones )
+{
+	const sfm::ModelState *pState = NULL;
+	C_SFMPuppet *pPuppet = FindPuppet( pModel, &pState );
+	CStudioHdr *pHdr = pPuppet ? pPuppet->GetModelPtr() : NULL;
+	bones.clear();
+	if ( !pHdr || !pState->visible )
+		return false;
+	for ( int i = 0; i < pHdr->numbones(); ++i )
+	{
+		Transform parent, world;
+		if ( !pPuppet->BoneWorld( *pState, i, parent, world ) )
+			return false;
+		Bone_t b;
+		b.parent = pHdr->boneParent( i );
+		b.pos = ToVector( world.pos );
+		b.name = pHdr->pBone( i )->pszName();
+		bones.push_back( b );
+	}
+	return true;
+}
+
+bool CSFMClientImpl::ModelBounds( const DmxElement *pModel, Vector &mins, Vector &maxs )
+{
+	const sfm::ModelState *pState = NULL;
+	C_SFMPuppet *pPuppet = FindPuppet( pModel, &pState );
+	if ( !pPuppet || !pState->visible || !pPuppet->GetModel() )
+		return false;
+	pPuppet->GetRenderBoundsWorldspace( mins, maxs );
 	return true;
 }
 
@@ -670,40 +837,35 @@ void CSFMClientImpl::SyncScene()
 	}
 }
 
-void CSFMClientImpl::GotoMap()
+bool CSFMClientImpl::GotoMap( const char *pszMap )
 {
-	int nShot = m_Session.ShotAt( m_nTime );
-	if ( nShot < 0 )
-		return;
-	const char *pszWanted = m_Session.Shots()[nShot].mapName.c_str();
-	if ( !*pszWanted )
-		return;
 	char szWanted[MAX_PATH], szCurrent[MAX_PATH] = "";
-	V_FileBase( pszWanted, szWanted, sizeof( szWanted ) );
-	if ( engine->IsInGame() )
+	V_FileBase( pszMap, szWanted, sizeof( szWanted ) );
+	if ( HasWorld() )
 		V_FileBase( engine->GetLevelName(), szCurrent, sizeof( szCurrent ) );
-	if ( !V_stricmp( szWanted, szCurrent ) )
-		return;
+	if ( !szWanted[0] || !V_stricmp( szWanted, szCurrent ) )
+		return szWanted[0] != '\0';
 
-	// The name comes out of a file and ends up in a console command, so only let map names through
+	// The name may come out of a file and ends up in a console command, so only let map names through
 	for ( const char *p = szWanted; *p; ++p )
 	{
 		if ( !V_isalnum( *p ) && *p != '_' && *p != '-' && *p != '.' )
 		{
 			SetStatus( "The session has an invalid map name" );
-			return;
+			return false;
 		}
 	}
 	char szPath[MAX_PATH];
 	V_sprintf_safe( szPath, "maps/%s.bsp", szWanted );
 	if ( !g_pFullFileSystem->FileExists( szPath, "GAME" ) )
 	{
-		SetStatus( "This session needs the map %s, which isn't installed", szWanted );
-		return;
+		SetStatus( "The map %s isn't installed", szWanted );
+		return false;
 	}
-	char szCommand[MAX_PATH + 16];
-	V_sprintf_safe( szCommand, "map %s\n", szWanted );
+	char szCommand[MAX_PATH + 32];
+	V_sprintf_safe( szCommand, "maxplayers 1; map %s\n", szWanted );
 	engine->ClientCmd_Unrestricted( szCommand );
+	return true;
 }
 
 void CSFMClientImpl::PlaySounds( int nFrom, int nTo )
@@ -732,7 +894,11 @@ void CSFMClientImpl::PlaySounds( int nFrom, int nTo )
 
 void CSFMClientImpl::Update( float frametime )
 {
-	if ( !m_bOpen || !m_bLevel || !engine->IsInGame() )
+	if ( !HasWorld() )
+		return;
+	if ( m_bPlaceCameras )
+		PlaceCameras();
+	if ( !m_bOpen )
 		return;
 
 	if ( m_Render.active )
@@ -767,41 +933,62 @@ void CSFMClientImpl::Update( float frametime )
 
 	if ( m_bDirty )
 	{
-		bool bFirst = m_Session.ActiveShot() < 0;
 		m_bDirty = false;
 		SyncScene();
-		if ( bFirst )
+		if ( !m_bReported )
 			ReportUnsupported();
 	}
 }
 
 void CSFMClientImpl::ReportUnsupported()
 {
+	m_bReported = true;
 	std::map<std::string, int>::const_iterator it;
 	for ( it = m_Session.Unsupported().begin(); it != m_Session.Unsupported().end(); ++it )
 		Warning( "SFM: this version can't play %s yet\n", it->first.c_str() );
 }
 
-bool CSFMClientImpl::OverrideView( Vector &origin, QAngle &angles, float &fov )
+int CSFMClientImpl::GetViews( SFMView_t *pViews )
 {
-	if ( !IsCameraActive() || !m_Session.Camera().valid )
-		return false;
-	const sfm::CameraState &c = m_Session.Camera();
-	origin = ToVector( c.world.pos );
-	angles = ToAngles( c.world.rot );
-	fov = clamp( c.fov, 1.0f, 179.0f );
-	return true;
+	CSFMEditor *pEditor = SFMEd();
+	if ( m_Render.active )
+	{
+		// The film camera and nothing else, at the size of the finished picture
+		SFMViewport_t old = pEditor->viewports[0];
+		pEditor->viewports[0].mode = CAMERA_SHOT;
+		pEditor->GetViewportCamera( 0, pViews[0] );
+		pEditor->viewports[0] = old;
+		pViews[0].x = pViews[0].y = 0;
+		pViews[0].w = m_Render.width;
+		pViews[0].h = m_Render.height;
+		return 1;
+	}
+	int n = 0;
+	for ( int i = 0; i < SFM_MAX_VIEWS; ++i )
+	{
+		const SFMViewport_t &v = pEditor->viewports[i];
+		if ( v.visible && v.w > 7 && v.h > 7 && pEditor->GetViewportCamera( i, pViews[n] ) )
+			++n;
+	}
+	return n;
 }
 
 //-----------------------------------------------------------------------------
 // Rendering to images. One engine frame per sample; a finished frame is the average
 // of all its samples in linear light, which gives motion blur.
 //-----------------------------------------------------------------------------
-bool CSFMClientImpl::StartRender( const char *pszFolder, float flFps, int nSamples, float flShutter )
+bool CSFMClientImpl::StartRender( const char *pszFolder, int nWidth, int nHeight, float flFps, int nSamples, float flShutter )
 {
-	if ( !m_bOpen || !engine->IsInGame() || m_Render.active )
+	if ( !m_bOpen || !HasWorld() || m_Render.active )
 	{
 		SetStatus( "Open a session and wait for its map before rendering" );
+		return false;
+	}
+	int sw, sh;
+	engine->GetScreenSize( sw, sh );
+	if ( nWidth < 16 || nHeight < 16 || nWidth > sw || nHeight > sh )
+	{
+		SetStatus( "Pictures can't be larger than the window (%d x %d)", sw, sh );
 		return false;
 	}
 	Play( false );
@@ -810,7 +997,8 @@ bool CSFMClientImpl::StartRender( const char *pszFolder, float flFps, int nSampl
 	m_Render.shutter = clamp( flShutter, 0.0f, 1.0f );
 	m_Render.frame = m_Render.sample = 0;
 	m_Render.frames = MAX( 1, (int)( sfm::TimeToSeconds( m_Session.Duration() ) * m_Render.fps + 0.001 ) );
-	m_Render.width = m_Render.height = 0;
+	m_Render.width = nWidth;
+	m_Render.height = nHeight;
 	m_Render.warmup = 8;
 	m_Render.waiting = false;
 	m_Render.resumeTime = m_nTime;
@@ -881,10 +1069,8 @@ void CSFMClientImpl::OnViewRendered( const CViewSetup &view )
 	}
 	m_Render.waiting = false;
 
-	if ( !m_Render.width )
+	if ( !m_Pixels.Count() )
 	{
-		m_Render.width = view.width;
-		m_Render.height = view.height;
 		m_Pixels.SetCount( view.width * view.height * 3 );
 		m_Accum.SetCount( view.width * view.height * 3 );
 		V_memset( m_Accum.Base(), 0, m_Accum.Count() * sizeof( float ) );
@@ -970,9 +1156,20 @@ bool CSFMClientImpl::WriteFrame( int nFrame )
 //-----------------------------------------------------------------------------
 // Hooks
 //-----------------------------------------------------------------------------
-bool SFM_OverrideView( Vector &origin, QAngle &angles, float &fov )	{ return s_SFM.OverrideView( origin, angles, fov ); }
-bool SFM_HideViewModel()											{ return s_SFM.IsOpen(); }
-void SFM_OnViewRendered( const CViewSetup &view )					{ s_SFM.OnViewRendered( view ); }
+int  SFM_GetViews( SFMView_t *pViews )						{ return s_SFM.GetViews( pViews ); }
+void SFM_OnViewRendered( const CViewSetup &view )			{ s_SFM.OnViewRendered( view ); }
+
+void SFM_ApplyView( const SFMView_t &from, CViewSetup &to )
+{
+	to.x = to.m_nUnscaledX = from.x;
+	to.y = to.m_nUnscaledY = from.y;
+	to.width = to.m_nUnscaledWidth = from.w;
+	to.height = to.m_nUnscaledHeight = from.h;
+	to.origin = from.origin;
+	to.angles = from.angles;
+	to.fov = to.fovViewmodel = from.fov;
+	to.m_flAspectRatio = (float)from.w / from.h;
+}
 
 int SFM_ShadowDepthTextureCount( int nDefault )
 {
@@ -981,11 +1178,14 @@ int SFM_ShadowDepthTextureCount( int nDefault )
 }
 
 //-----------------------------------------------------------------------------
-// Console commands
+// Console commands. The workspace does all of this too; these are for scripts.
 //-----------------------------------------------------------------------------
-CON_COMMAND( sfm_new, "sfm_new [seconds]: start a new session on the current map" )
+CON_COMMAND( sfm_new, "sfm_new <map> [seconds]: start a new session" )
 {
-	SFM()->New( args.ArgC() > 1 ? V_atof( args[1] ) : 60.0f );
+	if ( args.ArgC() < 2 )
+		Msg( "Usage: sfm_new <map> [seconds]\n" );
+	else
+		SFM()->New( args[1], args.ArgC() > 2 ? V_atof( args[2] ) : 60.0f );
 }
 
 CON_COMMAND( sfm_open, "sfm_open <file.dmx>: open a session" )
@@ -1001,11 +1201,6 @@ CON_COMMAND( sfm_save, "sfm_save [name]: save the session" )
 	SFM()->Save( args.ArgC() > 1 ? args[1] : NULL );
 }
 
-CON_COMMAND( sfm_close, "Close the session without saving" )
-{
-	SFM()->Close();
-}
-
 CON_COMMAND( sfm_play, "Play or pause" )
 {
 	SFM()->Play( !SFM()->IsPlaying() );
@@ -1017,34 +1212,24 @@ CON_COMMAND( sfm_seek, "sfm_seek <seconds>" )
 		SFM()->SetTime( sfm::SecondsToTime( V_atof( args[1] ) ) );
 }
 
-CON_COMMAND( sfm_camera, "Switch between the session camera and flying around" )
+CON_COMMAND( sfm_addmodel, "sfm_addmodel <models/x.mdl>: put a model in front of the first viewport" )
 {
-	SFM()->SetCameraActive( !SFM()->IsCameraActive() );
-}
-
-CON_COMMAND( sfm_key_camera, "Key the session camera at the current time from where you are" )
-{
-	SFM()->KeyCamera();
-}
-
-CON_COMMAND( sfm_addmodel, "sfm_addmodel <models/x.mdl>: put a model where you are looking" )
-{
+	SFMView_t view;
 	if ( args.ArgC() < 2 )
 		Msg( "Usage: sfm_addmodel <models/x.mdl>\n" );
-	else
-		s_SFM.AddModel( args[1] );
+	else if ( SFMEd()->GetViewportCamera( 0, view ) )
+	{
+		Vector origin;
+		SFM_PlaceInView( view, origin );
+		SFM()->AddModel( args[1], origin, QAngle( 0, view.angles.y + 180.0f, 0 ) );
+	}
 }
 
-CON_COMMAND( sfm_addlight, "Put a shadow casting light where you are, shining where you look" )
-{
-	s_SFM.AddLight();
-}
-
-CON_COMMAND( sfm_render, "sfm_render <name> [fps] [motion blur samples] [shutter 0-1]: write the session as images to renders/<name>" )
+CON_COMMAND( sfm_render, "sfm_render <name> [width] [height] [fps] [samples] [shutter 0-1]: write the film as images to renders/<name>" )
 {
 	if ( args.ArgC() < 2 )
 	{
-		Msg( "Usage: sfm_render <name> [fps] [motion blur samples] [shutter 0-1]\n" );
+		Msg( "Usage: sfm_render <name> [width] [height] [fps] [samples] [shutter 0-1]\n" );
 		return;
 	}
 	// a plain name: this must not be able to write outside the renders folder
@@ -1056,14 +1241,11 @@ CON_COMMAND( sfm_render, "sfm_render <name> [fps] [motion blur samples] [shutter
 			return;
 		}
 	}
-	SFM()->StartRender( args[1], args.ArgC() > 2 ? V_atof( args[2] ) : 24.0f, args.ArgC() > 3 ? V_atoi( args[3] ) : 1,
-		args.ArgC() > 4 ? V_atof( args[4] ) : 0.5f );
+	SFM()->StartRender( args[1], args.ArgC() > 2 ? V_atoi( args[2] ) : 1280, args.ArgC() > 3 ? V_atoi( args[3] ) : 720,
+		args.ArgC() > 4 ? V_atof( args[4] ) : 24.0f, args.ArgC() > 5 ? V_atoi( args[5] ) : 1, args.ArgC() > 6 ? V_atof( args[6] ) : 0.5f );
 }
 
 CON_COMMAND( sfm_stoprender, "Stop rendering" )
 {
 	SFM()->StopRender();
 }
-
-// Not CON_COMMAND, which would declare a function called sfm next to the namespace
-static ConCommand s_ToggleCommand( "sfm", SFM_TogglePanel, "Show or hide the filmmaker window" );

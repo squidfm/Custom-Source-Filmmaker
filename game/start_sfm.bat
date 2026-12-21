@@ -1,4 +1,4 @@
 @echo off
-rem On Windows the launcher needs to be told which mod to run.
+rem The same as double-clicking the exe. Options added here are passed on, for example -w 1280 -h 720
 cd /d "%~dp0"
-start "" "%~dp0mod_sfm_win64.exe" -game "%~dp0mod_sfm" -windowed -w 1600 -h 900 -novid +sv_cheats 1 %*
+start "" "%~dp0mod_sfm_win64.exe" %*
