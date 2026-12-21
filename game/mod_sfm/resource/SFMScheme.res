@@ -185,7 +185,7 @@ Scheme
 		}
 		"ConsoleText"
 		{
-			"1" { "name" "Lucida Console" "tall" "11" "weight" "500" }
+			"1" { "name" "Lucida Console" "tall" "13" "weight" "400" }
 		}
 		"DefaultFixed"
 		{

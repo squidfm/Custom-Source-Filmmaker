@@ -530,10 +530,8 @@ public:
 	CSFMElementPage() : BaseClass( "Elements", "Element Viewer" ), m_nRevision( -1 ), m_nSelected( -1 ), m_nLastSelection( -1 ), m_pRoot( NULL ), m_pEdit( NULL )
 	{
 		m_pBar = new ScrollBar( this, "Bar", true );
-		new CSFMButton( this, ICON_NONE, "Session", "root", "Show the whole session" );
-		new CSFMButton( this, ICON_NONE, "Selection", "selection", "Show what is selected in the viewport" );
-		GetChild( 1 )->SetBounds( 4, 4, 74, 24 );
-		GetChild( 2 )->SetBounds( 82, 4, 82, 24 );
+		( new CSFMButton( this, ICON_NONE, "Session", "root", "Show the whole session" ) )->SetBounds( 4, 4, 74, 24 );
+		( new CSFMButton( this, ICON_NONE, "Selection", "selection", "Show what is selected in the viewport" ) )->SetBounds( 82, 4, 82, 24 );
 	}
 	virtual void OnCommand( const char *pszCommand )
 	{
