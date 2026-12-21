@@ -373,6 +373,8 @@ public:
 			bool bShow = i == m_nActive;
 			if ( !bShow && m_Pages[i]->IsVisible() )
 				m_Pages[i]->OnPageHidden();
+			if ( bShow && !m_Pages[i]->IsVisible() )
+				m_Pages[i]->MakeReadyForUse();		// fonts and colors, before it is painted the first time
 			m_Pages[i]->SetVisible( bShow );
 			m_Pages[i]->SetBounds( 1, TAB_HEIGHT, GetWide() - 2, GetTall() - TAB_HEIGHT - 1 );
 		}
@@ -579,6 +581,7 @@ CSFMWorkspace::CSFMWorkspace( VPANEL parent ) : BaseClass( NULL, "SFMWorkspace" 
 	SetMouseInputEnabled( true );
 	MakePopup( false );
 	SetVisible( true );
+	SetSize( 640, 480 );
 
 	for ( int i = 0; i < NUM_DOCKS; ++i )
 		m_pDocks[i] = new CSFMDock( this, "Dock" );

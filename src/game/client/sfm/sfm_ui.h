@@ -68,7 +68,7 @@ class CSFMPage : public vgui::EditablePanel
 {
 	DECLARE_CLASS_SIMPLE( CSFMPage, vgui::EditablePanel );
 public:
-	CSFMPage( const char *pszName, const char *pszTitle ) : BaseClass( NULL, pszName )
+	CSFMPage( const char *pszName, const char *pszTitle ) : BaseClass( NULL, pszName ), m_hFont( vgui::INVALID_FONT ), m_hSmall( vgui::INVALID_FONT )
 	{
 		V_strcpy_safe( m_szTitle, pszTitle );
 		SetPaintBackgroundEnabled( true );
