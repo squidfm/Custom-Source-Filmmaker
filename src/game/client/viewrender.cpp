@@ -80,6 +80,10 @@
 // Projective textures
 #include "C_Env_Projected_Texture.h"
 
+#ifdef SFM_DLL
+#include "sfm/sfm_client.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -980,6 +984,11 @@ bool CViewRender::ShouldDrawViewModel( bool bDrawViewmodel )
 
 	if ( !r_drawviewmodel.GetBool() )
 		return false;
+
+#ifdef SFM_DLL
+	if ( SFM_HideViewModel() )
+		return false;
+#endif
 
 	if ( C_BasePlayer::ShouldDrawLocalPlayer() )
 		return false;
@@ -2293,6 +2302,13 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 	{
 		saveRenderTarget = g_pSourceVR->GetRenderTarget( (ISourceVirtualReality::VREye)(viewRender.m_eStereoEye - 1), ISourceVirtualReality::RT_Color );
 	}
+
+#ifdef SFM_DLL
+	if ( whatToDraw & RENDERVIEW_DRAWHUD )		// the main view, not an overlay
+	{
+		SFM_OnViewRendered( viewRender );
+	}
+#endif
 
 	// Draw the 2D graphics
 	render->Push2DView( viewRender, 0, saveRenderTarget, GetFrustum() );

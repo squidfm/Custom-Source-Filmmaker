@@ -1,0 +1,55 @@
+name: Source Filmmaker
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    name: Session core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        working-directory: src/sfm/tests
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined ../*.cpp sfm_tests.cpp -o /tmp/sfm_tests
+          /tmp/sfm_tests 20000
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: microsoft/setup-msbuild@v2
+      - name: Session core tests (MSVC)
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cd src\sfm\tests
+          cl /nologo /EHsc /O2 /W3 ..\dmx.cpp ..\session.cpp ..\expression.cpp sfm_tests.cpp /Fe:%RUNNER_TEMP%\sfm_tests.exe /Fo:%RUNNER_TEMP%\ || exit /b 1
+          %RUNNER_TEMP%\sfm_tests.exe || exit /b 1
+      - name: Generate the solution
+        shell: cmd
+        working-directory: src
+        run: createsfmproject.bat
+      - name: Build
+        working-directory: src
+        run: msbuild sfm.sln /m /nologo /v:minimal /p:Configuration=Release /p:Platform=x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod_sfm-windows-x64
+          path: |
+            game/mod_sfm/**
+            game/mod_sfm*.exe
+            game/bin/x64/steam_api64.dll
+          if-no-files-found: error

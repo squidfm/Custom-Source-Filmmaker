@@ -6,7 +6,8 @@
 
 $Macro SRCDIR		"..\.."
 $Macro GAMENAME 	"tf" [!$SOURCESDK]
-$Macro GAMENAME 	"mod_tf" [$SOURCESDK]
+$Macro GAMENAME 	"mod_tf" [$SOURCESDK && !$SFM]
+$Macro GAMENAME 	"mod_sfm" [$SOURCESDK && $SFM]
 
 $Include "$SRCDIR\game\server\server_base.vpc"
 $Include "$SRCDIR\game\server\server_econ_base.vpc"

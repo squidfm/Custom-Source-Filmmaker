@@ -60,6 +60,10 @@
 #endif
 
 	
+#ifdef SFM_DLL
+#include "sfm/sfm_client.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 		  
@@ -706,6 +710,10 @@ void CViewRender::SetUpViews()
 
 	// give the toolsystem a chance to override the view
 	ToolFramework_SetupEngineView( viewEye.origin, viewEye.angles, viewEye.fov );
+
+#ifdef SFM_DLL
+	SFM_OverrideView( viewEye.origin, viewEye.angles, viewEye.fov );
+#endif
 
 	if ( engine->IsPlayingDemo() )
 	{
