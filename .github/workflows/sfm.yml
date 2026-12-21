@@ -51,5 +51,6 @@ jobs:
           path: |
             game/mod_sfm/**
             game/mod_sfm*.exe
+            game/start_sfm.bat
             game/bin/x64/steam_api64.dll
           if-no-files-found: error

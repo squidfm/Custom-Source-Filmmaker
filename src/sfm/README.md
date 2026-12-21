@@ -20,9 +20,10 @@ Needs what the main README lists: Visual Studio 2022, Python 3.13, Source SDK Ba
 
 1. In `src`, run `createsfmproject.bat`.
 2. Open `sfm.sln`, pick **Release / win64**, build.
-3. Run `game\mod_sfm_win64.exe -windowed -w 1600 -h 900 +map ctf_2fort`.
+3. Run `game\start_sfm.bat`. Options are passed on, e.g. `start_sfm.bat +map ctf_2fort`.
 
 GitHub also builds every pull request; the result is attached to the run as `mod_sfm-windows-x64`.
+Unpack it anywhere and run `start_sfm.bat`. Steam has to be running.
 
 ## Using it
 
@@ -41,6 +42,10 @@ Type `sfm` in the console for the filmmaker window. Everything in it is also a c
 Launch option `-sfm_maxshadowedlights N` sets how many lights can cast shadows at once (default 32).
 
 ## What works, and what doesn't yet
+
+The session part is covered by tests. The engine part compiles and loads but **has not been run in
+the engine yet**. Check first: lights and their shadows, and whether the camera's field of view matches
+the original SFM.
 
 Plays: shots, cameras, models (bones, flexes, eyes, skins, bodygroups), projected lights with
 shadows, sounds, expressions and connections between controls.
