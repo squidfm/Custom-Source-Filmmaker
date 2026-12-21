@@ -2,6 +2,7 @@
 #include <stdint.h>
 #ifdef _MSC_VER
 #include <malloc.h>
+#include <stdio.h>
 #include <sys/types.h>
 #else
 #include <alloca.h>
