@@ -513,6 +513,9 @@ void SFM_Command( const char *pszCommand )
 void SFM_ShowMenu( Menu *pMenu )
 {
 	pMenu->SetScheme( s_pWorkspace->GetScheme() );
+	pMenu->SetParent( s_pWorkspace );
+	pMenu->MakeReadyForUse();
+	pMenu->InvalidateLayout( true, true );		// it needs its size to stay on the screen
 	Menu::PlaceContextMenu( s_pWorkspace, pMenu );
 }
 

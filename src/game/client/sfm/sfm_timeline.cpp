@@ -133,6 +133,8 @@ void CSFMTimeline::OnThink()
 	}
 }
 
+static bool IsTransformCurve( const sfm::Curve &c ) { return c.name.find( "Position " ) != std::string::npos || c.name.find( "Rotation " ) != std::string::npos; }
+
 void CSFMTimeline::FrameAll()
 {
 	if ( !SFM()->IsOpen() )
@@ -155,6 +157,11 @@ void CSFMTimeline::FrameAll()
 	{
 		if ( !m_Shown.empty() && !m_Shown.count( (int)c ) )
 			continue;
+		if ( !IsTransformCurve( m_Curves[c] ) )
+		{
+			lo = MIN( lo, 0.0f );		// a slider always shows its whole range
+			hi = MAX( hi, 1.0f );
+		}
 		for ( int i = 0; i <= 100; ++i )
 		{
 			float v = s.CurveValue( nShot, m_Curves[c], t0 + (int)( ( t1 - t0 ) * ( i / 100.0 ) ) );
@@ -205,7 +212,6 @@ static Color CurveColor( const sfm::Curve &c, int nIndex, bool bTransform )
 	static const Color other[6] = { Color( 255, 200, 80, 255 ), Color( 90, 220, 230, 255 ), Color( 230, 120, 230, 255 ), Color( 150, 230, 90, 255 ), Color( 255, 140, 90, 255 ), Color( 160, 160, 255, 255 ) };
 	return bTransform ? xyz[ c.component % 3 ] : other[ nIndex % 6 ];
 }
-static bool IsTransformCurve( const sfm::Curve &c ) { return c.name.find( "Position " ) != std::string::npos || c.name.find( "Rotation " ) != std::string::npos; }
 
 //-----------------------------------------------------------------------------
 // Painting
@@ -453,6 +459,8 @@ void CSFMTimeline::Paint()
 		PaintMotion();
 	else
 		PaintGraph();
+	surface()->DrawSetColor( SFM_COLOR_PANEL );		// curves can stick out at the top
+	surface()->DrawFilledRect( 0, 0, w, TOOLBAR );
 	PaintRuler( TOOLBAR, true );
 	PaintRuler( h - RULER, false );
 
