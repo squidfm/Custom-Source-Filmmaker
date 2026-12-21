@@ -7968,7 +7968,7 @@ void C_TFPlayer::ClientPlayerRespawn( void )
 		tfHaptics.Revert();
 
 #if defined( REPLAY_ENABLED )
-		if ( GetPlayerClass()->GetClassIndex() != TF_CLASS_UNDEFINED )
+		if ( g_pClientReplayContext && GetPlayerClass()->GetClassIndex() != TF_CLASS_UNDEFINED )
 		{
 			// Notify replay history manager that the local player has spawned.
 			// NOTE: This won't do anything if replay isn't enabled, isn't recording, etc.

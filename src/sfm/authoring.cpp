@@ -8,6 +8,7 @@
 #include "session_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include <set>
@@ -733,11 +734,18 @@ static std::string FileName( std::string name )
 static std::string UniqueName( const DmxElement *pShot, const std::string &name )
 {
 	const std::vector<DmxElement *> &sets = pShot->Elems( "animationSets" );
-	for ( int n = 1; ; ++n )
+	// camera1 is followed by camera2, heavy by heavy2
+	size_t nDigits = name.size();
+	while ( nDigits > 1 && name[ nDigits - 1 ] >= '0' && name[ nDigits - 1 ] <= '9' && name.size() - nDigits < 6 )
+		--nDigits;
+	bool bNumbered = nDigits < name.size();
+	std::string base = name.substr( 0, nDigits );
+	int nFirst = bNumbered ? atoi( name.c_str() + nDigits ) : 1;
+	for ( int n = nFirst; ; ++n )
 	{
 		char sz[16];
 		snprintf( sz, sizeof( sz ), "%d", n );
-		std::string s = n == 1 ? name : name + sz;
+		std::string s = n == nFirst ? name : base + sz;
 		bool bUsed = false;
 		for ( size_t i = 0; i < sets.size() && !bUsed; ++i )
 			bUsed = sets[i] && sets[i]->name == s;
@@ -804,10 +812,14 @@ DmxElement *Session::AddModel( int nShot, const std::string &modelName, const st
 		m->Append( "globalFlexControllers", op );
 		ops[ flexes[i].name ] = op;
 	}
+	// Many models give every slider a group of its own, which is no help to anyone
+	std::map<std::string, int> groupSizes;
+	for ( size_t i = 0; i < flexes.size(); ++i )
+		++groupSizes[ flexes[i].group ];
 	for ( size_t i = 0; i < flexes.size(); ++i )
 	{
 		const FlexInfo &f = flexes[i];
-		std::string group = f.group.empty() || f.group == "0" ? "Face" : f.group;
+		std::string group = f.group.empty() || f.group == "0" || groupSizes[ f.group ] < 3 ? "Face" : f.group;
 		if ( f.name.compare( 0, 5, "left_" ) == 0 && ops.count( "right_" + f.name.substr( 5 ) ) )
 			AddValueControl( nShot, ChildGroup( doc, root, group ), set, f.name.substr( 5 ), f.restValue, ops[ f.name ], "flexWeight", ops[ "right_" + f.name.substr( 5 ) ] );
 		else if ( f.name.compare( 0, 6, "right_" ) == 0 && ops.count( "left_" + f.name.substr( 6 ) ) )

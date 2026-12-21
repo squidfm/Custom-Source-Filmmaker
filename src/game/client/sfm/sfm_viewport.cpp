@@ -643,8 +643,6 @@ void CSFMViewport::PaintObjects( const SFMProjection_t &proj )
 	const std::vector<sfm::AnimSet> &sets = SFMEd()->AnimSets();
 	const sfm::AnimSet *pSelected = SFMEd()->SelectedSet();
 	const sfm::DmxElement *pThrough = SFMEd()->ViewportCamera( m_n );
-	if ( m_n == 0 && pThrough )
-		return;		// this is what the film looks like, keep it clean
 	for ( size_t i = 0; i < sets.size(); ++i )
 	{
 		const sfm::DmxElement *t = sets[i].target;

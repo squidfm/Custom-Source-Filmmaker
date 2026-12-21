@@ -1007,6 +1007,7 @@ $Project "Client (TF)"
 				"$SRCDIR\sfm\session.cpp" \
 				"$SRCDIR\sfm\authoring.cpp" \
 				"$SRCDIR\sfm\editing.cpp" \
+				"$SRCDIR\sfm\vpk.cpp" \
 				"$SRCDIR\game\client\sfm\sfm_memory.cpp"
 		{
 			$Configuration
@@ -1020,6 +1021,7 @@ $Project "Client (TF)"
 		$File	"$SRCDIR\sfm\dmx.h"
 		$File	"$SRCDIR\sfm\session.h"
 		$File	"$SRCDIR\sfm\session_internal.h"
+		$File	"$SRCDIR\sfm\vpk.h"
 	}
 
 	$Folder "Useful non-source files" [!$ANALYZE && !$BUILDBOT && !$SOURCESDK]

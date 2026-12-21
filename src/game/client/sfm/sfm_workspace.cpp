@@ -655,6 +655,7 @@ void CSFMWorkspace::BuildMenus()
 		{ NULL, "24 frames per second", "fps 24" },
 		{ NULL, "30 frames per second", "fps 30" },
 		{ NULL, "60 frames per second", "fps 60" },
+		{ "  Help  ", "Controls", "help" },
 	};
 	Menu *pMenu = NULL;
 	for ( int i = 0; i < ARRAYSIZE( items ); ++i )
@@ -844,7 +845,7 @@ void CSFMWorkspace::OnThink()
 		InvalidateLayout();
 
 	// This root is shown both at the menu and in a map, on top of either
-	VPANEL wanted = enginevgui->GetPanel( PANEL_GAMEDLL );
+	VPANEL wanted = enginevgui->GetPanel( PANEL_TOOLS );
 	if ( ipanel()->GetParent( GetVPanel() ) != wanted )
 	{
 		SetParent( wanted );
@@ -1016,6 +1017,25 @@ void CSFMWorkspace::Command( const char *pszCommand )
 		pEditor->snapFrames = !pEditor->snapFrames;
 	else if ( !V_stricmp( c, "fps" ) )
 		pEditor->fps = clamp( V_atof( a ), 1.0f, 1000.0f );
+	else if ( !V_stricmp( c, "help" ) )
+	{
+		QueryBox *pBox = new QueryBox( "Controls",
+			"In a viewport\n"
+			"   Click: select an object. Click it again: select one of its bones.\n"
+			"   Drag: look around, with W A S D to fly, Z and X for up and down, Shift for faster\n"
+			"   Middle button: move sideways. Wheel: move forward, or change the speed while flying\n"
+			"   Q select, T move, R rotate\n\n"
+			"Playback\n"
+			"   Space: play. Left and right: one frame. With Shift: to the next cut\n\n"
+			"Timeline\n"
+			"   F2 clip editor: a change applies to the whole shot\n"
+			"   F3 motion editor: drag to select time, a change applies to the green part\n"
+			"   F4 graph editor: a change sets a key at the playhead. M adds a key, Del removes it\n"
+			"   Wheel: zoom. With Ctrl in the graph: zoom the values. F: show everything", this );
+		pBox->SetCancelButtonVisible( false );
+		pBox->SetOKButtonText( "Close" );
+		pBox->DoModal();
+	}
 	else if ( !p->IsOpen() )
 		p->SetStatus( "Create or open a session first" );
 	else if ( !V_stricmp( c, "play" ) )
@@ -1134,7 +1154,7 @@ void SFM_AttachToGameUI( void *pGameUI )
 	pEmpty->SetAutoDelete( false );
 	( (IGameUI *)pGameUI )->SetMainMenuOverride( pEmpty->GetVPanel() );
 	if ( !s_pWorkspace )
-		new CSFMWorkspace( enginevgui->GetPanel( PANEL_GAMEDLL ) );
+		new CSFMWorkspace( enginevgui->GetPanel( PANEL_TOOLS ) );
 }
 
 CON_COMMAND( sfm_ui, "sfm_ui <command>: anything the filmmaker's menus can do" )

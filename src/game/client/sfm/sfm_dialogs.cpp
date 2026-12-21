@@ -6,6 +6,7 @@
 #include "cbase.h"
 #include "filesystem.h"
 #include "sfm_ui.h"
+#include "../../../sfm/vpk.h"
 
 #include <vgui_controls/Frame.h>
 #include <vgui_controls/Label.h>
@@ -20,55 +21,164 @@
 using namespace vgui;
 
 //-----------------------------------------------------------------------------
-// All files of a kind in every mounted folder and VPK. Looking through them takes
-// a while, so it's done bit by bit and only once.
+// All files of a kind in every mounted folder and VPK. The file system can only search
+// VPKs folder by folder, which takes minutes for all of TF2, so their directories are read
+// here. Done bit by bit, and only once.
 //-----------------------------------------------------------------------------
 class CSFMFileIndex
 {
 public:
-	CSFMFileIndex( const char *pszRoot, const char *pszExtension, bool bRecursive )
-		: m_Extension( pszExtension ), m_bRecursive( bRecursive ), m_bSorted( false ) { m_Todo.push_back( pszRoot ); }
+	CSFMFileIndex( const char *pszFolder, const char *pszExtension, bool bRecursive )
+		: m_Folder( pszFolder ), m_Extension( pszExtension ), m_bRecursive( bRecursive ), m_bStarted( false ) {}
 
 	std::vector<std::string> files;
-	bool Done() const { return m_Todo.empty(); }
+	bool Done() const { return m_bStarted && m_Vpks.empty() && m_Folders.empty(); }
 
 	// True when files has changed
 	bool Work( double flSeconds )
 	{
 		if ( Done() )
 			return false;
+		if ( !m_bStarted )
+			Start();
 		double flEnd = Plat_FloatTime() + flSeconds;
 		size_t nBefore = files.size();
-		while ( !Done() && Plat_FloatTime() < flEnd )
+		do
 		{
-			std::string dir = m_Todo.back();
-			m_Todo.pop_back();
-			FileFindHandle_t h;
-			for ( const char *p = g_pFullFileSystem->FindFirstEx( ( dir + "/*" ).c_str(), "GAME", &h ); p; p = g_pFullFileSystem->FindNext( h ) )
+			if ( !m_Vpks.empty() )
 			{
-				if ( p[0] == '.' )
-					continue;
-				if ( g_pFullFileSystem->FindIsDirectory( h ) )
-				{
-					if ( m_bRecursive && m_Seen.insert( dir + "/" + p ).second )
-						m_Todo.push_back( dir + "/" + p );
-					continue;
-				}
-				const char *pszExt = V_GetFileExtension( p );
-				if ( pszExt && !V_stricmp( pszExt, m_Extension.c_str() ) && m_Seen.insert( dir + "/" + p ).second )
-					files.push_back( dir + "/" + p );
+				std::string path = m_Vpks.back();
+				m_Vpks.pop_back();
+				ReadVpk( path );
 			}
-			g_pFullFileSystem->FindClose( h );
-		}
-		if ( Done() )
+			else if ( !m_Folders.empty() )
+			{
+				Folder_t f = m_Folders.back();
+				m_Folders.pop_back();
+				ReadFolder( f );
+			}
+		} while ( !Done() && Plat_FloatTime() < flEnd );
+		if ( files.size() != nBefore || Done() )
+		{
 			std::sort( files.begin(), files.end() );
-		return files.size() != nBefore || Done();
+			return true;
+		}
+		return false;
 	}
 
 private:
-	std::string				m_Extension;
-	bool					m_bRecursive, m_bSorted;
-	std::vector<std::string> m_Todo;
+	struct Folder_t { std::string root, dir; };		// where it is on disk, and in the game
+
+	void Add( const std::string &file )
+	{
+		std::string lower = file;
+		std::transform( lower.begin(), lower.end(), lower.begin(), []( char c ) { return c >= 'A' && c <= 'Z' ? (char)( c + 32 ) : c; } );
+		if ( m_Seen.insert( lower ).second )
+			files.push_back( file );
+	}
+
+	void Start()
+	{
+		m_bStarted = true;
+		std::vector<char> paths( 64 * 1024 );
+		g_pFullFileSystem->GetSearchPath( "GAME", true, paths.data(), (int)paths.size() );
+		CUtlStringList list;
+		V_SplitString( paths.data(), ";", list );
+		FOR_EACH_VEC_BACK( list, i )
+		{
+			char szPath[MAX_PATH];
+			V_strcpy_safe( szPath, list[i] );
+			V_StripTrailingSlash( szPath );
+			if ( !szPath[0] || !V_IsAbsolutePath( szPath ) )
+				continue;
+			const char *pszExt = V_GetFileExtension( szPath );
+			if ( pszExt && !V_stricmp( pszExt, "vpk" ) )
+			{
+				AddVpk( szPath );
+				continue;
+			}
+			if ( pszExt && !V_stricmp( pszExt, "bsp" ) )
+				continue;
+			Folder_t f = { szPath, m_Folder };
+			m_Folders.push_back( f );
+
+			// Not every version of the file system names its VPKs there. They are always next to loose files.
+			FileFindHandle_t h;
+			for ( const char *p = g_pFullFileSystem->FindFirstEx( ( f.root + "/*_dir.vpk" ).c_str(), NULL, &h ); p; p = g_pFullFileSystem->FindNext( h ) )
+				AddVpk( ( f.root + "/" + p ).c_str() );
+			g_pFullFileSystem->FindClose( h );
+		}
+	}
+
+	void AddVpk( const char *pszPath )
+	{
+		// tf2_misc.vpk stands for tf2_misc_dir.vpk, 000.vpk, 001.vpk...
+		std::string path = pszPath;
+		if ( !V_stristr( pszPath, "_dir.vpk" ) && path.size() > 4 )
+		{
+			std::string dir = path.substr( 0, path.size() - 4 ) + "_dir.vpk";
+			if ( g_pFullFileSystem->FileExists( dir.c_str() ) )
+				path = dir;
+		}
+		for ( size_t i = 0; i < path.size(); ++i )
+		{
+			if ( path[i] == '\\' )
+				path[i] = '/';
+		}
+		for ( size_t i = 0; i < m_Vpks.size(); ++i )
+		{
+			if ( !V_stricmp( m_Vpks[i].c_str(), path.c_str() ) )
+				return;
+		}
+		m_Vpks.push_back( path );
+	}
+
+	void ReadVpk( const std::string &path )
+	{
+		FileHandle_t f = g_pFullFileSystem->Open( path.c_str(), "rb" );
+		if ( !f )
+			return;
+		// Only the directory at the start; a VPK in one piece can be gigabytes
+		unsigned char header[12];
+		unsigned int nSize = g_pFullFileSystem->Size( f ), nTree = 0;
+		if ( g_pFullFileSystem->Read( header, sizeof( header ), f ) == sizeof( header ) )
+			nTree = header[8] | header[9] << 8 | header[10] << 16 | (unsigned int)header[11] << 24;
+		nSize = MIN( nSize, MIN( nTree, 256u << 20 ) + 28 );
+		std::vector<unsigned char> data( nSize );
+		g_pFullFileSystem->Seek( f, 0, FILESYSTEM_SEEK_HEAD );
+		int nRead = nSize ? g_pFullFileSystem->Read( data.data(), nSize, f ) : 0;
+		g_pFullFileSystem->Close( f );
+		std::vector<std::string> found;
+		sfm::ListVpk( data.data(), MAX( nRead, 0 ), m_Folder, m_Extension, found );
+		for ( size_t i = 0; i < found.size(); ++i )
+			Add( found[i] );
+	}
+
+	void ReadFolder( const Folder_t &f )
+	{
+		FileFindHandle_t h;
+		for ( const char *p = g_pFullFileSystem->FindFirstEx( ( f.root + "/" + f.dir + "/*" ).c_str(), NULL, &h ); p; p = g_pFullFileSystem->FindNext( h ) )
+		{
+			if ( p[0] == '.' )
+				continue;
+			if ( g_pFullFileSystem->FindIsDirectory( h ) )
+			{
+				Folder_t sub = { f.root, f.dir + "/" + p };
+				if ( m_bRecursive && sub.dir.size() < 200 )
+					m_Folders.push_back( sub );
+				continue;
+			}
+			const char *pszExt = V_GetFileExtension( p );
+			if ( pszExt && !V_stricmp( pszExt, m_Extension.c_str() ) )
+				Add( f.dir + "/" + p );
+		}
+		g_pFullFileSystem->FindClose( h );
+	}
+
+	std::string				m_Folder, m_Extension;
+	bool					m_bRecursive, m_bStarted;
+	std::vector<std::string> m_Vpks;
+	std::vector<Folder_t>	m_Folders;
 	std::set<std::string>	m_Seen;
 };
 
@@ -121,7 +231,7 @@ public:
 
 	virtual void OnThink()
 	{
-		if ( m_pIndex->Work( 0.008 ) )
+		if ( m_pIndex->Work( 0.02 ) )
 			Refresh();
 		m_pBar->SetBounds( GetWide() - 14, 0, 14, GetTall() );
 		m_pBar->SetRange( 0, (int)m_Shown.size() * ROW );

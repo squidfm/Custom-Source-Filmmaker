@@ -836,7 +836,7 @@ void CTFSpectatorGUI::ShowPanel(bool bShow)
 			int &nDisplaySaveReplay = CPlayerSpawnCache::Instance().m_Data.m_nDisplaySaveReplay;
 			extern IReplayManager *g_pReplayManager;
 			CReplay *pCurLifeReplay = ( g_pReplayManager ) ? g_pReplayManager->GetReplayForCurrentLife() : NULL;
-			if ( g_pReplay->IsRecording() &&
+			if ( g_pReplay && g_pReplay->IsRecording() &&
 				 !engine->IsPlayingDemo() &&
 				 !::input->IsSteamControllerActive() &&
 				 nDisplaySaveReplay &&

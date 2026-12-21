@@ -11,6 +11,7 @@
 //
 //==============================================//
 #include "../session.h"
+#include "../vpk.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -766,6 +767,28 @@ static void TestFuzz( int nRounds )
 	printf( "fuzz: %d corrupted files, %d still opened, none crashed\n", nRounds, nLoaded );
 }
 
+static void TestVpk()
+{
+	// Two folders of models, one file of another kind, some with bytes stored in the directory
+	std::string v( "\x34\x12\xaa\x55\x01\0\0\0\0\0\0\0", 12 );
+	#define FILE_ENTRY( name, inl ) v += name; v += '\0'; v += std::string( 4, 'c' ); v += (char)inl; v += '\0'; v += std::string( 10, 'x' ); v += "\xff\xff"; v += std::string( inl, 'd' )
+	#define TEXT( t ) v += t; v += '\0'
+	TEXT( "txt" ); TEXT( "models" ); FILE_ENTRY( "readme", 3 ); TEXT( "" ); TEXT( "" );
+	TEXT( "mdl" ); TEXT( "models/player" ); FILE_ENTRY( "heavy", 0 ); FILE_ENTRY( "scout", 200 ); TEXT( "" );
+	TEXT( "models" ); FILE_ENTRY( "error", 0 ); TEXT( "" ); TEXT( "modelsextra" ); FILE_ENTRY( "no", 0 ); TEXT( "" ); TEXT( "" ); TEXT( "" );
+	std::vector<std::string> files;
+	CHECK( ListVpk( v.data(), v.size(), "models", "mdl", files ) );
+	CHECK( files.size() == 3 && files[0] == "models/player/heavy.mdl" && files[1] == "models/player/scout.mdl" && files[2] == "models/error.mdl" );
+	for ( size_t n = 0; n < v.size(); ++n )
+	{
+		// exactly as long, so that reading past the end is noticed
+		std::vector<char> cut( v.begin(), v.begin() + n );
+		files.clear();
+		ListVpk( cut.empty() ? NULL : &cut[0], n, "models", "mdl", files );
+		CHECK( files.size() <= 3 );
+	}
+}
+
 int main( int argc, char **argv )
 {
 	if ( argc >= 3 && !strcmp( argv[1], "write" ) )
@@ -818,6 +841,7 @@ int main( int argc, char **argv )
 		return 0;
 	}
 
+	TestVpk();
 	TestValues();
 	TestDeepChain();
 	TestHierarchy();

@@ -36,7 +36,7 @@ CSFMEditor::CSFMEditor() : mode( MODE_CLIP ), tool( TOOL_SELECT ), snapFrames( t
 	for ( int i = 0; i < SFM_MAX_VIEWS; ++i )
 	{
 		SFMViewport_t &v = viewports[i];
-		v.mode = i == 0 ? CAMERA_SHOT : CAMERA_WORK;
+		v.mode = i == 0 ? CAMERA_WORK : CAMERA_SHOT;
 		v.workOrigin.Init();
 		v.workAngles.Init();
 		v.workFov = 75.0f;
