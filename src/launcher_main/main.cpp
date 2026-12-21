@@ -484,7 +484,7 @@ static bool StartWithDefaults()
 
 	int nArgs = 0;
 	LPWSTR *pArgs = CommandLineToArgvW( pszCmdLine, &nArgs );
-	std::wstring sCmd = L"\"" + std::wstring( szExe ) + L"\" -game \"" + sDir + L"\\mod_sfm\" -insecure -novid -windowed -noborder -dxlevel 95"
+	std::wstring sCmd = L"\"" + std::wstring( szExe ) + L"\" -game \"" + sDir + L"\\mod_sfm\" -insecure -novid -nostartupsound -windowed -noborder -dxlevel 95"
 		L" -w " + std::to_wstring( GetSystemMetrics( SM_CXSCREEN ) ) + L" -h " + std::to_wstring( GetSystemMetrics( SM_CYSCREEN ) ) + L" +sv_cheats 1 +exec sfm";
 	for ( int i = 1; pArgs && i < nArgs; ++i )
 		sCmd += L" \"" + std::wstring( pArgs[i] ) + L"\"";
