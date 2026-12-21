@@ -1175,6 +1175,9 @@ CClientShadowMgr::CClientShadowMgr() :
 	m_bDepthTextureActive( false )
 {
 	m_nDepthTextureResolution = r_flashlightdepthres.GetInt();
+#ifdef SFM_DLL
+	m_nDepthTextureResolution = clamp( CommandLine()->ParmValue( "-sfm_shadowres", 2048 ), 256, 8192 );
+#endif
 	m_bThreaded = false;
 }
 
