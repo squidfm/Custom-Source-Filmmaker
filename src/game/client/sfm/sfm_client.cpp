@@ -999,7 +999,7 @@ bool CSFMClientImpl::StartRender( const char *pszFolder, int nWidth, int nHeight
 	m_Render.frames = MAX( 1, (int)( sfm::TimeToSeconds( m_Session.Duration() ) * m_Render.fps + 0.001 ) );
 	m_Render.width = nWidth;
 	m_Render.height = nHeight;
-	m_Render.warmup = 8;
+	m_Render.warmup = 40;
 	m_Render.waiting = false;
 	m_Render.resumeTime = m_nTime;
 	V_sprintf_safe( m_Render.folder, "renders/%s", pszFolder );
@@ -1012,7 +1012,7 @@ bool CSFMClientImpl::StartRender( const char *pszFolder, int nWidth, int nHeight
 	m_Render.oldQueueMode = queue.GetInt();
 	m_Render.oldFramerate = framerate.GetFloat();
 	queue.SetValue( 0 );
-	framerate.SetValue( m_Render.fps * m_Render.samples );
+	framerate.SetValue( 10.0f );		// 40 frames, 4 seconds for the exposure to settle on the first picture
 
 	m_Render.active = true;
 	WantFrame();
@@ -1064,7 +1064,11 @@ void CSFMClientImpl::OnViewRendered( const CViewSetup &view )
 		return;
 	if ( m_Render.warmup > 0 )
 	{
-		--m_Render.warmup;
+		if ( --m_Render.warmup == 0 )
+		{
+			ConVarRef framerate( "host_framerate" );
+			framerate.SetValue( m_Render.fps * m_Render.samples );
+		}
 		return;
 	}
 	m_Render.waiting = false;
@@ -1159,8 +1163,12 @@ bool CSFMClientImpl::WriteFrame( int nFrame )
 int  SFM_GetViews( SFMView_t *pViews )						{ return s_SFM.GetViews( pViews ); }
 void SFM_OnViewRendered( const CViewSetup &view )			{ s_SFM.OnViewRendered( view ); }
 
-void SFM_ApplyView( const SFMView_t &from, CViewSetup &to )
+static int s_nCurrentView;
+bool SFM_ViewSetsExposure() { return s_nCurrentView == 0; }
+
+void SFM_ApplyView( const SFMView_t &from, CViewSetup &to, int nView )
 {
+	s_nCurrentView = nView;
 	to.x = to.m_nUnscaledX = from.x;
 	to.y = to.m_nUnscaledY = from.y;
 	to.width = to.m_nUnscaledWidth = from.w;

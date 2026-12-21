@@ -420,6 +420,10 @@ void CHistogram_entry_t::IssueQuery( int frm_num )
 
 	int xl, yl, dest_width, dest_height;
 	pRenderContext->GetViewport( xl, yl, dest_width, dest_height );
+#ifdef SFM_DLL
+	// Drawing is relative to the viewport already, and the texture holds nothing but the viewport
+	xl = yl = 0;
+#endif
 
 	// Find min and max gamma-space text range
 	float flTestRangeMin = m_min_lum;
@@ -548,8 +552,16 @@ public:
 	}
 };
 
+#ifdef SFM_DLL
+bool SFM_ViewSetsExposure();
+#endif
+
 void CLuminanceHistogramSystem::Update( void )
 {
+#ifdef SFM_DLL
+	if ( !SFM_ViewSetsExposure() )
+		return;		// one exposure for all viewports, measured in the first one
+#endif
 	UpdateLuminanceRanges();
 
 	// find which histogram entries should have something done this frame

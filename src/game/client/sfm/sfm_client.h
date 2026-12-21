@@ -32,7 +32,8 @@ struct SFMView_t
 //-----------------------------------------------------------------------------
 enum { SFM_MAX_VIEWS = 2 };
 int  SFM_GetViews( SFMView_t *pViews );						// how many times to draw the world, and from where
-void SFM_ApplyView( const SFMView_t &from, CViewSetup &to );
+void SFM_ApplyView( const SFMView_t &from, CViewSetup &to, int nView );
+bool SFM_ViewSetsExposure();								// for the view being drawn
 void SFM_OnViewRendered( const CViewSetup &view );			// 3D and post processing done, nothing 2D drawn yet
 int  SFM_ShadowDepthTextureCount( int nDefault );
 void SFM_AttachToGameUI( void *pGameUI );					// takes the place of the main menu

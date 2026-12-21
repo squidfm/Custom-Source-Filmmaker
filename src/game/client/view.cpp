@@ -1228,7 +1228,7 @@ void CViewRender::Render( vrect_t *rect )
 		for ( int i = 0; i < nViews; ++i )
 		{
 			CViewSetup setup = viewEye;
-			SFM_ApplyView( sfmViews[i], setup );
+			SFM_ApplyView( sfmViews[i], setup, i );
 			RenderView( setup, nClearFlags, 0 );
 			if ( i == 0 )
 				SFM_OnViewRendered( setup );
