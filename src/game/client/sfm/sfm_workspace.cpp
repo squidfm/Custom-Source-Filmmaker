@@ -482,6 +482,7 @@ public:
 	MESSAGE_FUNC( OnConfirmedQuit, "ConfirmedQuit" )	{ engine->ClientCmd_Unrestricted( "quit\n" ); }
 
 private:
+	void KeepOnTop();
 	bool ConfirmDiscard( const char *pszMessage );
 	void FileDialog( bool bOpen );
 	int  SplitAt( int x, int y );
@@ -804,9 +805,39 @@ void CSFMWorkspace::ShowPage( int nPage )
 	InvalidateLayout();
 }
 
+//-----------------------------------------------------------------------------
+// The game UI brings its background to the front now and then, and it can't be told not to.
+//-----------------------------------------------------------------------------
+void CSFMWorkspace::KeepOnTop()
+{
+	VPANEL self = GetVPanel(), other[2] = { enginevgui->GetPanel( PANEL_GAMEUIDLL ), enginevgui->GetPanel( PANEL_CLIENTDLL ) };
+	CUtlVector<VPANEL> ours;		// dialogs and menus of the workspace have to stay above it
+	bool bAbove = false, bCovered = false;
+	for ( int i = 0; i < surface()->GetPopupCount(); ++i )
+	{
+		VPANEL popup = surface()->GetPopup( i );
+		if ( popup == self )
+			bAbove = true;
+		else if ( popup && ipanel()->HasParent( popup, self ) )
+			ours.AddToTail( popup );
+		else if ( popup && bAbove && ipanel()->IsVisible( popup ) && ( ipanel()->HasParent( popup, other[0] ) || ipanel()->HasParent( popup, other[1] ) ) )
+			bCovered = true;
+	}
+	if ( !bCovered )
+		return;
+	surface()->MovePopupToFront( self );
+	FOR_EACH_VEC( ours, i )
+	{
+		surface()->MovePopupToFront( ours[i] );
+	}
+	if ( !input()->GetFocus() || !ipanel()->HasParent( input()->GetFocus(), self ) )
+		RequestFocus();
+}
+
 void CSFMWorkspace::OnThink()
 {
 	BaseClass::OnThink();
+	KeepOnTop();
 	int w, h;
 	surface()->GetScreenSize( w, h );
 	if ( w != GetWide() || h != GetTall() )

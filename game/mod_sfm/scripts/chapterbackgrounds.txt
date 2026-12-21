@@ -1,0 +1,6 @@
+// The picture behind everything until a map is loaded (materials/console/sfm_start*.vtf).
+// The engine also looks for a map with this name. There is none on purpose.
+"chapters"
+{
+	1	"sfm_start"
+}
