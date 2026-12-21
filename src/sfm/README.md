@@ -19,7 +19,7 @@ Changes to Valve's own files are a few lines inside `#ifdef SFM_DLL` / `[$SFM]`,
 Needs what the main README lists: Visual Studio 2022, Python 3.13, Source SDK Base 2013 Multiplayer and TF2.
 
 1. In `src`, run `createsfmproject.bat`.
-2. Open `sfm.sln`, pick **Release / x64**, build.
+2. Open `sfm.sln`, pick **Release / win64**, build.
 3. Run `game\mod_sfm_win64.exe -windowed -w 1600 -h 900 +map ctf_2fort`.
 
 GitHub also builds every pull request; the result is attached to the run as `mod_sfm-windows-x64`.
