@@ -24,7 +24,9 @@
  * THE SOFTWARE.
  */
 
-#include <unistd.h> // for ssize_t
+#ifndef _MSC_VER
+#include <unistd.h>
+#endif // for ssize_t
 
 #include "py/runtime.h"
 

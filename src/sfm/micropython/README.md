@@ -10,11 +10,12 @@ parts for other processors. Not used by anything but `../script.cpp`.
   that file or updating MicroPython they have to be made again with `ports/embed/embed.mk`,
   with `port/sfm_script.c` added to `SRC_QSTR`
 
-Two small changes to MicroPython itself, both because scripts for SFM are Python 2:
+Small changes to MicroPython itself, the first two because scripts for SFM are Python 2:
 
 - `py/objdict.c`: with `MICROPY_SFM_PYTHON2_DICTS`, `keys()`, `values()` and `items()` return
   lists, and there is `has_key()`
 - `py/runtime.c`: `from x import *` ignores things in `sys.modules` that aren't modules
+- `unistd.h` isn't included with Visual Studio, which doesn't have it
 
 Scripts run without access to files, the network, other programs or Windows. `os`,
 `subprocess` and so on exist as empty shells, so that importing them doesn't fail.
