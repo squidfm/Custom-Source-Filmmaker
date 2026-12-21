@@ -1138,6 +1138,7 @@ $Project "Client (TF)"
 					$Compiler
 					{
 						$AdditionalIncludeDirectories	"$SRCDIR\sfm\micropython"
+						$CompileAs						"Compile as C Code (/TC)" [$WINDOWS]
 						$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
 					}
 				}
