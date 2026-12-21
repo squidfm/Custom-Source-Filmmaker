@@ -749,16 +749,17 @@ void CSFMViewport::Paint()
 	else
 	{
 		SFMView_t v = View();
-		surface()->DrawFilledRect( 0, HEADER, w, v.y );
-		surface()->DrawFilledRect( 0, v.y + v.h, w, h - TOOLBAR );
-		surface()->DrawFilledRect( 0, v.y, v.x, v.y + v.h );
-		surface()->DrawFilledRect( v.x + v.w, v.y, w, v.y + v.h );
 		SFMProjection_t proj( v );
 		PaintObjects( proj );
 		if ( !SFM()->IsPlaying() )
 			PaintGizmo( proj );
 
-		// Lines may stick out of the picture
+		// Lines may stick out of the picture, so what's around it comes last
+		surface()->DrawSetColor( 0, 0, 0, 255 );
+		surface()->DrawFilledRect( 0, HEADER, w, v.y );
+		surface()->DrawFilledRect( 0, v.y + v.h, w, h - TOOLBAR );
+		surface()->DrawFilledRect( 0, v.y, v.x, v.y + v.h );
+		surface()->DrawFilledRect( v.x + v.w, v.y, w, v.y + v.h );
 		surface()->DrawSetColor( SFM_COLOR_PANEL );
 		surface()->DrawFilledRect( 0, 0, w, HEADER );
 		surface()->DrawFilledRect( 0, h - TOOLBAR, w, h );
