@@ -152,52 +152,51 @@ public:
 		}
 	}
 
-	// The model's own lists are changed for as long as it is drawn. The renderer takes the
-	// materials while drawing, also when it works on another thread later, so that is enough,
-	// and it doesn't matter where the engine looks the lists up.
+	// The engine is given lists of its own, out of a ring: with queued rendering they are read
+	// after the drawing call has returned, so they have to stay as they are for a while.
 	void Apply( DrawModelState_t &state )
 	{
-		studiohwdata_t *p = state.m_pStudioHWData;
-		m_Saved.clear();
-		if ( !p || m_Materials.empty() )
+		studiohwdata_t *pFrom = state.m_pStudioHWData;
+		if ( !pFrom || m_Materials.empty() )
 			return;
-		int nSwapped = 0;
-		for ( int i = 0; i < p->m_NumLODs; ++i )
+		size_t nSize = sizeof( studiohwdata_t ) + pFrom->m_NumLODs * sizeof( studioloddata_t );
+		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
+			nSize += pFrom->m_pLODs[i].numMaterials * sizeof( IMaterial * );
+		static std::vector<char> s_Ring[4096];
+		static int s_nRing;
+		std::vector<char> &buf = s_Ring[ s_nRing++ & 4095 ];
+		buf.resize( nSize );
+		studiohwdata_t *pTo = (studiohwdata_t *)buf.data();
+		*pTo = *pFrom;
+		pTo->m_pLODs = (studioloddata_t *)( pTo + 1 );
+		IMaterial **ppNext = (IMaterial **)( pTo->m_pLODs + pFrom->m_NumLODs );
+		int nSwapped = 0, nAll = 0;
+		IMaterial *pEmpty = sfm_debug_materials.GetInt() == 2 ? materials->FindMaterial( "debug/debugempty", TEXTURE_GROUP_OTHER ) : NULL;
+		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
 		{
-			for ( int k = 0; k < p->m_pLODs[i].numMaterials && k < (int)m_Materials.size(); ++k )
+			pTo->m_pLODs[i] = pFrom->m_pLODs[i];
+			pTo->m_pLODs[i].ppMaterials = ppNext;
+			for ( int k = 0; k < pFrom->m_pLODs[i].numMaterials; ++k, ++nAll )
 			{
-				m_Saved.push_back( p->m_pLODs[i].ppMaterials[k] );
-				IMaterial *pOverride = m_Materials[k].material;
-				if ( pOverride && sfm_debug_materials.GetInt() == 2 )
-					pOverride = materials->FindMaterial( "debug/debugempty", TEXTURE_GROUP_OTHER );		// a test: nothing is drawn
-				if ( pOverride )
-				{
-					p->m_pLODs[i].ppMaterials[k] = pOverride;
-					++nSwapped;
-				}
+				IMaterial *pOverride = k < (int)m_Materials.size() ? m_Materials[k].material : NULL;
+				if ( pOverride && pEmpty )
+					pOverride = pEmpty;
+				nSwapped += pOverride != NULL;
+				*ppNext++ = pOverride ? pOverride : pFrom->m_pLODs[i].ppMaterials[k];
 			}
 		}
+		state.m_pStudioHWData = pTo;
 		if ( sfm_debug_materials.GetBool() )
 		{
 			static float s_flNext;
 			if ( gpGlobals->realtime > s_flNext )
 			{
 				s_flNext = gpGlobals->realtime + 2.0f;
-				Msg( "SFM: drawing with %d of %d materials replaced\n", nSwapped, (int)m_Saved.size() );
+				Msg( "SFM: drawing with %d of %d materials replaced\n", nSwapped, nAll );
 			}
 		}
 	}
-	void Restore( DrawModelState_t &state )
-	{
-		studiohwdata_t *p = state.m_pStudioHWData;
-		size_t n = 0;
-		for ( int i = 0; p && i < p->m_NumLODs; ++i )
-		{
-			for ( int k = 0; k < p->m_pLODs[i].numMaterials && k < (int)m_Materials.size() && n < m_Saved.size(); ++k )
-				p->m_pLODs[i].ppMaterials[k] = m_Saved[ n++ ];
-		}
-		m_Saved.clear();
-	}
+	void Restore( DrawModelState_t &state ) {}
 
 private:
 	struct Material_t { std::string state, shader; IMaterial *material; Material_t() : material( NULL ) {} };
@@ -261,7 +260,6 @@ private:
 	}
 
 	std::vector<Material_t> m_Materials;
-	std::vector<IMaterial *> m_Saved;
 };
 
 //-----------------------------------------------------------------------------
