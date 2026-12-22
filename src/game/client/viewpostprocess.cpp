@@ -420,6 +420,10 @@ void CHistogram_entry_t::IssueQuery( int frm_num )
 
 	int xl, yl, dest_width, dest_height;
 	pRenderContext->GetViewport( xl, yl, dest_width, dest_height );
+#ifdef SFM_DLL
+	// Drawing is relative to the viewport already, and the texture holds nothing but the viewport
+	xl = yl = 0;
+#endif
 
 	// Find min and max gamma-space text range
 	float flTestRangeMin = m_min_lum;
@@ -547,6 +551,7 @@ public:
 		UpdateLuminanceRanges();
 	}
 };
+
 
 void CLuminanceHistogramSystem::Update( void )
 {
@@ -760,8 +765,15 @@ float CLuminanceHistogramSystem::GetTargetTonemapScalar( bool bGetIdealTargetFor
 	}
 }
 
+#ifdef SFM_DLL
+float SFM_BloomScale();
+#endif
+
 static float GetCurrentBloomScale( void )
 {
+#ifdef SFM_DLL
+	return SFM_BloomScale();
+#endif
 	// Use the appropriate bloom scale settings.  Mapmakers's overrides the convar settings.
 	float flCurrentBloomScale = 1.0f;
 	if ( g_bUseCustomBloomScale )
@@ -1453,6 +1465,9 @@ static float GetBloomAmount( void )
 		float rate = mat_bloomamount_rate.GetFloat();
 
 		// Use the appropriate bloom scale settings.  Mapmakers's overrides the convar settings.
+#ifdef SFM_DLL
+		rate = 1.0f;	// every viewport has its own, and exported pictures must not depend on what came before
+#endif
 		currentBloomAmount = GetCurrentBloomScale() * rate + ( 1.0f - rate ) * currentBloomAmount;
 		flBloomAmount = currentBloomAmount;
 	}
@@ -1599,6 +1614,9 @@ static void Generate8BitBloomTexture( IMatRenderContext *pRenderContext, float f
 
 static void DoPreBloomTonemapping( IMatRenderContext *pRenderContext, int nX, int nY, int nWidth, int nHeight, float flAutoExposureMin, float flAutoExposureMax )
 {
+#ifdef SFM_DLL
+	return;		// the camera says how bright the picture is, see CViewRender::Render
+#endif
 	// Update HDR histogram before bloom
 	if ( mat_dynamic_tonemapping.GetInt() || mat_show_histogram.GetInt() )
 	{

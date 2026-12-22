@@ -236,8 +236,13 @@ void CLoadoutPresetPanel::UpdatePresetButtonStates()
 {
 	equipped_preset_t unEquippedPresetID = GetSelectedPresetID();
 
+#ifdef SFM_DLL
+	// The filmmaker runs without a Steam user too, and lays this out again when its window changes size
+	CTFPlayerInventory *pInv = steamapicontext && steamapicontext->SteamUser() ? TFInventoryManager()->GetInventoryForPlayer( steamapicontext->SteamUser()->GetSteamID() ) : NULL;
+#else
 	CSteamID localSteamID = steamapicontext->SteamUser()->GetSteamID();
 	CTFPlayerInventory *pInv = TFInventoryManager()->GetInventoryForPlayer(localSteamID);
+#endif
 	if (pInv) {
 		unEquippedPresetID = pInv->GetActiveLocalPreset(m_iClass);
 	}

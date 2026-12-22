@@ -2834,7 +2834,9 @@ void CTFGCServerSystem::UpdateConnectedPlayersAndServerInfo( CMsgGameServerMatch
 			if ( pPlayerSteamID == NULL || !pPlayerSteamID->IsValid() )
 			{
 				// This can occur in lan-mode
+#ifndef SFM_DLL		// the filmmaker always runs like this
 				Warning( "Player with no steam ID, counting as ad-hoc\n" );
+#endif
 			}
 
 			bActive = true;

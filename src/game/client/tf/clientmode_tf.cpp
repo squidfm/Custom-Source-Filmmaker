@@ -98,6 +98,10 @@
 #include "steam/isteamtimeline.h"
 #endif
 
+#ifdef SFM_DLL
+#include "sfm/sfm_client.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -452,6 +456,9 @@ void ClientModeTFNormal::Init()
 		m_pGameUI = (IGameUI *) gameUIFactory(GAMEUI_INTERFACE_VERSION, NULL );
 		if ( NULL != m_pGameUI )
 		{
+#ifdef SFM_DLL
+			SFM_AttachToGameUI( m_pGameUI );
+#else
 			// insert stats summary panel as the loading background dialog
 			CTFStatsSummaryPanel *pPanel = GStatsSummaryPanel();
 			pPanel->InvalidateLayout( false, true );
@@ -464,6 +471,7 @@ void ClientModeTFNormal::Init()
 			{
 				((CHudMainMenuOverride*)pMMOverride)->AttachToGameUI();	
 			}
+#endif
 		}		
 	}
 

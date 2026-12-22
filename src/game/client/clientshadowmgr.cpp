@@ -83,6 +83,10 @@
 #include "cmodel.h"
 
 
+#ifdef SFM_DLL
+#include "sfm/sfm_client.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -1171,6 +1175,9 @@ CClientShadowMgr::CClientShadowMgr() :
 	m_bDepthTextureActive( false )
 {
 	m_nDepthTextureResolution = r_flashlightdepthres.GetInt();
+#ifdef SFM_DLL
+	m_nDepthTextureResolution = clamp( CommandLine()->ParmValue( "-sfm_shadowres", 2048 ), 256, 8192 );
+#endif
 	m_bThreaded = false;
 }
 
@@ -1292,6 +1299,9 @@ bool CClientShadowMgr::Init()
 
 	bool bTools = CommandLine()->CheckParm( "-tools" ) != NULL;
 	m_nMaxDepthTextureShadows = bTools ? 4 : 1;	// Just one shadow depth texture in games, more in tools
+#ifdef SFM_DLL
+	m_nMaxDepthTextureShadows = SFM_ShadowDepthTextureCount( m_nMaxDepthTextureShadows );
+#endif
 
 	bool bLowEnd = ( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() < 80 );
 
@@ -1352,7 +1362,13 @@ void CClientShadowMgr::InitDepthTextureShadows()
 		m_DummyColorTexture.InitRenderTargetTexture( r_flashlightdepthres.GetInt(), r_flashlightdepthres.GetInt(), RT_SIZE_OFFSCREEN, IMAGE_FORMAT_BGR565, MATERIAL_RT_DEPTH_SHARED, false, "_rt_ShadowDummy" );
 		m_DummyColorTexture.InitRenderTargetSurface( r_flashlightdepthres.GetInt(), r_flashlightdepthres.GetInt(), IMAGE_FORMAT_BGR565, true );
 #else
-		m_DummyColorTexture.InitRenderTarget( r_flashlightdepthres.GetInt(), r_flashlightdepthres.GetInt(), RT_SIZE_OFFSCREEN, nullFormat, MATERIAL_RT_DEPTH_NONE, false, "_rt_ShadowDummy" );
+#ifdef SFM_DLL
+		const RenderTargetSizeMode_t eSizeMode = RT_SIZE_NO_CHANGE;		// may be larger than the window
+		r_flashlightdepthres.SetValue( m_nDepthTextureResolution );
+#else
+		const RenderTargetSizeMode_t eSizeMode = RT_SIZE_OFFSCREEN;
+#endif
+		m_DummyColorTexture.InitRenderTarget( r_flashlightdepthres.GetInt(), r_flashlightdepthres.GetInt(), eSizeMode, nullFormat, MATERIAL_RT_DEPTH_NONE, false, "_rt_ShadowDummy" );
 #endif
 
 		// Create some number of depth-stencil textures
@@ -1372,7 +1388,7 @@ void CClientShadowMgr::InitDepthTextureShadows()
 			depthTex.InitRenderTargetTexture( m_nDepthTextureResolution, m_nDepthTextureResolution, RT_SIZE_OFFSCREEN, dstFormat, MATERIAL_RT_DEPTH_NONE, false, strRTName );
 			depthTex.InitRenderTargetSurface( 1, 1, dstFormat, false );
 #else
-			depthTex.InitRenderTarget( m_nDepthTextureResolution, m_nDepthTextureResolution, RT_SIZE_OFFSCREEN, dstFormat, MATERIAL_RT_DEPTH_NONE, false, strRTName );
+			depthTex.InitRenderTarget( m_nDepthTextureResolution, m_nDepthTextureResolution, eSizeMode, dstFormat, MATERIAL_RT_DEPTH_NONE, false, strRTName );
 #endif
 
 			if ( i == 0 )

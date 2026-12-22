@@ -60,6 +60,10 @@
 #endif
 
 	
+#ifdef SFM_DLL
+#include "sfm/sfm_client.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 		  
@@ -707,6 +711,17 @@ void CViewRender::SetUpViews()
 	// give the toolsystem a chance to override the view
 	ToolFramework_SetupEngineView( viewEye.origin, viewEye.angles, viewEye.fov );
 
+#ifdef SFM_DLL
+	// Everything that isn't drawn per viewport, like sound, goes by the first one
+	SFMView_t sfmViews[ SFM_MAX_VIEWS ];
+	if ( SFM_GetViews( sfmViews ) > 0 )
+	{
+		viewEye.origin = sfmViews[0].origin;
+		viewEye.angles = sfmViews[0].angles;
+		viewEye.fov = sfmViews[0].fov;
+	}
+#endif
+
 	if ( engine->IsPlayingDemo() )
 	{
 		if ( cl_demoviewoverride.GetFloat() > 0.0f )
@@ -1201,7 +1216,30 @@ void CViewRender::Render( vrect_t *rect )
 			flags |= RENDERVIEW_SUPPRESSMONITORRENDERING;
 		}
 
+#ifdef SFM_DLL
+		// The world goes into the viewports of the workspace. No HUD, no weapon in hand.
+		SFMView_t sfmViews[ SFM_MAX_VIEWS ];
+		int nViews = SFM_GetViews( sfmViews );
+		{
+			CMatRenderContextPtr pRenderContext( materials );
+			pRenderContext->ClearColor3ub( 0, 0, 0 );
+			pRenderContext->ClearBuffers( true, true, true );
+		}
+		for ( int i = 0; i < nViews; ++i )
+		{
+			CViewSetup setup = viewEye;
+			SFM_ApplyView( sfmViews[i], setup, i );
+			{
+				CMatRenderContextPtr pRenderContext( materials );
+				pRenderContext->ResetToneMappingScale( sfmViews[i].toneMap );
+			}
+			RenderView( setup, nClearFlags, 0 );
+			if ( i == 0 )
+				SFM_OnViewRendered( setup );
+		}
+#else
 	    RenderView( viewEye, nClearFlags, flags );
+#endif
 
 		if ( UseVR() )
 		{

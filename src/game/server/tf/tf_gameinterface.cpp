@@ -15,6 +15,12 @@
 
 void CServerGameClients::GetPlayerLimits( int& minplayers, int& maxplayers, int &defaultMaxPlayers ) const
 {
+#ifdef SFM_DLL
+	// The filmmaker only uses the game to have the map loaded. As a single player game
+	// it needs no connection to Steam and no server.
+	minplayers = maxplayers = defaultMaxPlayers = 1;
+	return;
+#endif
 	/// XXX(JohnS): We support up to 33 slots as of now to allow for sourcetv/replay, but previously 'advertised' 32
 	///             slots, which server mods could easily override.  This has caused numerous bugs in the past, and
 	///             servers that want to have the 33rd slot can trivially do so, so just don't clamp it beyond what we

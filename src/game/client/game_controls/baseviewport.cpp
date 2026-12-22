@@ -445,6 +445,10 @@ void CBaseViewport::ShowPanel( const char *pName, bool state )
 
 void CBaseViewport::ShowPanel( IViewPortPanel* pPanel, bool state )
 {
+#ifdef SFM_DLL
+	if ( state )
+		return;		// team menu, spectator bar and so on belong to the game, not to the workspace
+#endif
 	if ( state )
 	{
 		// if this is an 'active' panel, deactivate old active panel

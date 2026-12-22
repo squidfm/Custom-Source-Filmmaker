@@ -459,8 +459,59 @@ static void HandleRelaunching()
 #endif
 }
 
+#ifdef SFM_LAUNCHER
+//-----------------------------------------------------------------------------
+// Purpose: The engine reads the command line of the process itself, so when the exe is
+//			just double clicked it's started once more with everything the engine needs:
+//			which mod to run, and a window that fills the screen.
+//-----------------------------------------------------------------------------
+static bool StartWithDefaults()
+{
+	SetProcessDPIAware();		// or the window would be scaled up and blurry
+	const wchar_t *pszCmdLine = GetCommandLineW();
+	if ( wcsstr( pszCmdLine, L" -game" ) )
+		return false;
+
+	wchar_t szExe[ MAX_PATH ];
+	DWORD nLength = GetModuleFileNameW( NULL, szExe, MAX_PATH );
+	if ( !nLength || nLength >= MAX_PATH )
+		return false;
+	std::wstring sDir = szExe;
+	size_t nSlash = sDir.find_last_of( L"\\/" );
+	if ( nSlash == std::wstring::npos )
+		return false;
+	sDir.resize( nSlash );
+
+	// An ordinary window that fills most of the desktop, without covering the task bar
+	RECT area = { 0, 0, 1280, 800 };
+	SystemParametersInfoW( SPI_GETWORKAREA, 0, &area, 0 );
+	int nWidth = ( ( area.right - area.left ) * 9 / 10 ) & ~7, nHeight = ( ( area.bottom - area.top ) * 9 / 10 ) & ~7;
+
+	int nArgs = 0;
+	LPWSTR *pArgs = CommandLineToArgvW( pszCmdLine, &nArgs );
+	std::wstring sCmd = L"\"" + std::wstring( szExe ) + L"\" -game \"" + sDir + L"\\mod_sfm\" -insecure -novid -nostartupsound -windowed -dxlevel 95"
+		L" -w " + std::to_wstring( nWidth ) + L" -h " + std::to_wstring( nHeight ) + L" +sv_cheats 1 +exec sfm";
+	for ( int i = 1; pArgs && i < nArgs; ++i )
+		sCmd += L" \"" + std::wstring( pArgs[i] ) + L"\"";
+	LocalFree( pArgs );
+
+	STARTUPINFOW si = { sizeof( si ) };
+	PROCESS_INFORMATION pi = {};
+	if ( !CreateProcessW( szExe, &sCmd[0], NULL, NULL, FALSE, 0, NULL, sDir.c_str(), &si, &pi ) )
+		return false;
+	AllowSetForegroundWindow( pi.dwProcessId );
+	CloseHandle( pi.hThread );
+	CloseHandle( pi.hProcess );
+	return true;
+}
+#endif
+
 int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow )
 {
+#ifdef SFM_LAUNCHER
+	if ( StartWithDefaults() )
+		return 0;
+#endif
 	HandleRelaunching();
 
 	// Must add 'bin' to the path....

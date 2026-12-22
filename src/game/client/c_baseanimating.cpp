@@ -3509,7 +3509,15 @@ int C_BaseAnimating::InternalDrawModel( int flags )
 		}
 	}
 
+#ifdef SFM_DLL
+	if ( bMarkAsDrawn && ( pInfo->flags & STUDIO_RENDER ) )
+		OnDrawModelState( state );
+#endif
 	DoInternalDrawModel( pInfo, ( bMarkAsDrawn && ( pInfo->flags & STUDIO_RENDER ) ) ? &state : NULL, pBoneToWorld );
+#ifdef SFM_DLL
+	if ( bMarkAsDrawn && ( pInfo->flags & STUDIO_RENDER ) )
+		OnDrawModelDone( state );
+#endif
 
 	OnPostInternalDrawModel( pInfo );
 
