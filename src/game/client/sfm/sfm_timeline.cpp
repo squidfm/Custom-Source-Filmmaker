@@ -15,7 +15,7 @@ class CSFMTimeline : public CSFMPage
 {
 	DECLARE_CLASS_SIMPLE( CSFMTimeline, CSFMPage );
 public:
-	enum { TOOLBAR = 34, RULER = 19, LIST = 200 };
+	enum { TOOLBAR = 34, RULER = 19, LIST = 200, MAX_CURVES = 24 };
 	enum Drag_t { DRAG_NONE, DRAG_PLAYHEAD, DRAG_VIEW, DRAG_KEYS, DRAG_SELECTION, DRAG_NEW_SELECTION, DRAG_SHOT_END, DRAG_BOX };
 
 	CSFMTimeline();
@@ -153,10 +153,13 @@ void CSFMTimeline::FrameAll()
 	if ( SFMEd()->mode != MODE_GRAPH || m_Curves.empty() )
 		return;
 	float lo = 1e9f, hi = -1e9f;
+	int nCounted = 0;
 	for ( size_t c = 0; c < m_Curves.size(); ++c )
 	{
 		if ( !m_Shown.empty() && !m_Shown.count( (int)c ) )
 			continue;
+		if ( ++nCounted > MAX_CURVES )
+			break;
 		if ( !IsTransformCurve( m_Curves[c] ) )
 		{
 			lo = MIN( lo, 0.0f );		// a slider always shows its whole range
@@ -374,11 +377,16 @@ void CSFMTimeline::PaintGraph()
 		}
 	}
 
+	// A whole model has hundreds of lines. Drawing all of them is slow, and more than the
+	// renderer can take in one frame; the list says how to pick the ones to see.
 	int t0 = s.Shots()[ nShot ].start, t1 = t0 + s.Shots()[ nShot ].duration;
+	int nDrawn = 0;
 	for ( size_t c = 0; c < m_Curves.size(); ++c )
 	{
 		if ( !m_Shown.empty() && !m_Shown.count( (int)c ) )
 			continue;
+		if ( ++nDrawn > MAX_CURVES )
+			break;
 		Color color = CurveColor( m_Curves[c], (int)c, IsTransformCurve( m_Curves[c] ) );
 		surface()->DrawSetColor( color );
 		int px = 0, py = 0;
@@ -425,6 +433,12 @@ void CSFMTimeline::PaintGraph()
 	const sfm::AnimSet *pSet = SFMEd()->SelectedSet();
 	if ( m_Curves.empty() )
 		SFM_DrawText( m_hFont, 10, TOOLBAR + 8, SFM_COLOR_DIM, 1, "Select something to animate" );
+	if ( nDrawn > MAX_CURVES )
+	{
+		char sz[96];
+		V_sprintf_safe( sz, "Showing %d of %d curves. Click names in the list to pick.", MAX_CURVES, m_Shown.empty() ? (int)m_Curves.size() : (int)m_Shown.size() );
+		SFM_DrawText( m_hFont, LIST + 8, y1 - 18, Color( 255, 220, 120, 255 ), 1, sz );
+	}
 	else if ( pSet )
 	{
 		const std::vector<sfm::Control> &controls = SFMEd()->Controls();
@@ -510,10 +524,13 @@ int CSFMTimeline::SelectionHandleAt( int x )
 bool CSFMTimeline::KeyAt( int x, int y, KeyRef_t &key )
 {
 	int nShot = SFMEd()->Shot(), nBest = 80;
+	int nCounted = 0;
 	for ( size_t c = 0; nShot >= 0 && c < m_Curves.size(); ++c )
 	{
 		if ( !m_Shown.empty() && !m_Shown.count( (int)c ) )
 			continue;
+		if ( ++nCounted > MAX_CURVES )
+			break;
 		std::vector<sfm::CurveKey> keys = SFM()->GetSession().Keys( nShot, m_Curves[c] );
 		for ( size_t k = 0; k < keys.size(); ++k )
 		{
@@ -771,10 +788,13 @@ void CSFMTimeline::OnMouseReleased( MouseCode code )
 	bool bClick = abs( x - m_nPressX ) < 4 && abs( y - m_nPressY ) < 4;
 	if ( m_Drag == DRAG_BOX && !bClick )
 	{
+		int nCounted = 0;
 		for ( size_t c = 0; nShot >= 0 && c < m_Curves.size(); ++c )
 		{
 			if ( !m_Shown.empty() && !m_Shown.count( (int)c ) )
 				continue;
+			if ( ++nCounted > MAX_CURVES )
+				break;
 			std::vector<sfm::CurveKey> keys = SFM()->GetSession().Keys( nShot, m_Curves[c] );
 			for ( size_t k = 0; k < keys.size(); ++k )
 			{

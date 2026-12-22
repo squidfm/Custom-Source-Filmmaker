@@ -1126,6 +1126,9 @@ static void TestCameraControls()
 
 	// The halves of a split shot share nothing
 	CHECK( s.SplitShot( 0, SecondsToTime( 2 ) ) );
+	CHECK( s.Shots()[1].clip->name == "shot2" && s.Shots()[0].clip->name != "shot2" );
+	CHECK( s.SplitShot( 0, SecondsToTime( 1 ) ) && s.Shots()[1].clip->name == "shot3" );
+	CHECK( s.Undo() );
 	s.Evaluate( SecondsToTime( 3 ) );
 	CHECK( Near( s.Camera().fov, 33, 0.01f ) );
 	CHECK( s.SetSliderUnits( 1, s.Camera().element, "fieldOfView", SecondsToTime( 3 ), 80 ) );

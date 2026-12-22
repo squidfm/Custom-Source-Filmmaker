@@ -1164,8 +1164,7 @@ void CSFMWorkspace::Command( const char *pszCommand )
 	}
 	else if ( !V_stricmp( c, "key" ) )
 	{
-		if ( pEditor->AddKeys() )
-			ShowPage( PAGE_TIMELINE );
+		pEditor->AddKeys();
 	}
 	else if ( !V_stricmp( c, "sequences" ) )
 		SFM_OpenDialog( DIALOG_SEQUENCES );

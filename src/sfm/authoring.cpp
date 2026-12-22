@@ -270,6 +270,20 @@ bool Session::SplitShot( int nShot, int nTime )
 
 	BeginUndo( "Split shot" );
 	DmxElement *second = DeepCopy( doc, s.clip );
+	// SFM numbers its shots
+	for ( int n = 2; ; ++n )
+	{
+		char sz[32];
+		snprintf( sz, sizeof( sz ), "shot%d", n );
+		bool bUsed = false;
+		for ( size_t i = 0; i < m_shots.size() && !bUsed; ++i )
+			bUsed = m_shots[i].clip->name == sz;
+		if ( !bUsed )
+		{
+			second->name = sz;
+			break;
+		}
+	}
 	int nInside = TimeFrame( s.clip ).ToChild( nTime );
 	DmxElement *tf = second->Elem( "timeFrame" );
 	tf->SetTime( "start", nTime );

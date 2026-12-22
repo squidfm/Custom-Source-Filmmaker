@@ -237,8 +237,6 @@ bool CSFMEditor::AddKeys()
 		SFM()->SetStatus( "There is nothing here that could have keys" );
 		return false;
 	}
-	// From here on moving things sets keys too, and the keys can be seen
-	mode = MODE_GRAPH;
 	char szTime[32];
 	V_sprintf_safe( szTime, "%.3f", TimeToSeconds( SFM()->GetTime() ) );
 	if ( controls.size() == 1 )
