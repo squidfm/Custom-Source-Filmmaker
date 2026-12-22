@@ -33,6 +33,7 @@ using sfm::Session;
 using sfm::DmxElement;
 using sfm::Transform;
 
+static ConVar sfm_debug_materials( "sfm_debug_materials", "0", 0, "Say how many materials of models are replaced" );
 static ConVar sfm_mountsfm( "sfm_mountsfm", "1", FCVAR_ARCHIVE, "Use the models, materials and scripts of an installed original Source Filmmaker" );
 static ConVar sfm_loop( "sfm_loop", "0", FCVAR_ARCHIVE, "Start over when playback reaches the end of the session" );
 
@@ -150,34 +151,53 @@ public:
 			m.material = materials->CreateMaterial( szName, pKeys );	// owns the keys
 			if ( m.material )
 				m.material->AddRef();
+			if ( sfm_debug_materials.GetBool() )
+				Msg( "SFM: made %s from %s (%s)\n", szName, elements[i]->Str( "mtlName" ).c_str(), m.shader.c_str() );
 		}
 	}
 
+	// The model's own lists are changed for as long as it is drawn. The renderer takes the
+	// materials while drawing, also when it works on another thread later, so that is enough,
+	// and it doesn't matter where the engine looks the lists up.
 	void Apply( DrawModelState_t &state )
 	{
-		studiohwdata_t *pFrom = state.m_pStudioHWData;
-		if ( !pFrom || m_Materials.empty() )
+		studiohwdata_t *p = state.m_pStudioHWData;
+		m_Saved.clear();
+		if ( !p || m_Materials.empty() )
 			return;
-		// The renderer may look at these a frame later, so every drawing gets lists of its own out of a ring
-		size_t nSize = sizeof( studiohwdata_t ) + pFrom->m_NumLODs * sizeof( studioloddata_t );
-		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
-			nSize += pFrom->m_pLODs[i].numMaterials * sizeof( IMaterial * );
-		static std::vector<char> s_Ring[4096];
-		static int s_nRing;
-		std::vector<char> &buf = s_Ring[ s_nRing++ & 4095 ];
-		buf.resize( nSize );
-		studiohwdata_t *pTo = (studiohwdata_t *)buf.data();
-		*pTo = *pFrom;
-		pTo->m_pLODs = (studioloddata_t *)( pTo + 1 );
-		IMaterial **ppNext = (IMaterial **)( pTo->m_pLODs + pFrom->m_NumLODs );
-		for ( int i = 0; i < pFrom->m_NumLODs; ++i )
+		int nSwapped = 0;
+		for ( int i = 0; i < p->m_NumLODs; ++i )
 		{
-			pTo->m_pLODs[i] = pFrom->m_pLODs[i];
-			pTo->m_pLODs[i].ppMaterials = ppNext;
-			for ( int k = 0; k < pFrom->m_pLODs[i].numMaterials; ++k )
-				*ppNext++ = k < (int)m_Materials.size() && m_Materials[k].material ? m_Materials[k].material : pFrom->m_pLODs[i].ppMaterials[k];
+			for ( int k = 0; k < p->m_pLODs[i].numMaterials && k < (int)m_Materials.size(); ++k )
+			{
+				m_Saved.push_back( p->m_pLODs[i].ppMaterials[k] );
+				if ( m_Materials[k].material )
+				{
+					p->m_pLODs[i].ppMaterials[k] = m_Materials[k].material;
+					++nSwapped;
+				}
+			}
 		}
-		state.m_pStudioHWData = pTo;
+		if ( sfm_debug_materials.GetBool() )
+		{
+			static float s_flNext;
+			if ( gpGlobals->realtime > s_flNext )
+			{
+				s_flNext = gpGlobals->realtime + 2.0f;
+				Msg( "SFM: drawing with %d of %d materials replaced\n", nSwapped, (int)m_Saved.size() );
+			}
+		}
+	}
+	void Restore( DrawModelState_t &state )
+	{
+		studiohwdata_t *p = state.m_pStudioHWData;
+		size_t n = 0;
+		for ( int i = 0; p && i < p->m_NumLODs; ++i )
+		{
+			for ( int k = 0; k < p->m_pLODs[i].numMaterials && k < (int)m_Materials.size() && n < m_Saved.size(); ++k )
+				p->m_pLODs[i].ppMaterials[k] = m_Saved[ n++ ];
+		}
+		m_Saved.clear();
 	}
 
 private:
@@ -242,6 +262,7 @@ private:
 	}
 
 	std::vector<Material_t> m_Materials;
+	std::vector<IMaterial *> m_Saved;
 };
 
 //-----------------------------------------------------------------------------
@@ -303,6 +324,7 @@ public:
 	}
 
 	virtual void OnDrawModelState( DrawModelState_t &state )		{ m_Materials.Apply( state ); }
+	virtual void OnDrawModelDone( DrawModelState_t &state )			{ m_Materials.Restore( state ); }
 	virtual bool ShouldDraw()										{ return m_bVisible && GetModel() != NULL; }
 	virtual bool ShouldReceiveProjectedTextures( int flags )		{ return true; }
 	virtual ShadowType_t ShadowCastType()							{ return SHADOWS_NONE; }	// session lights cast real ones

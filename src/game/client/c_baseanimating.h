@@ -154,6 +154,7 @@ public:
 	virtual bool OnPostInternalDrawModel( ClientModelRenderInfo_t *pInfo );
 #ifdef SFM_DLL
 	virtual void OnDrawModelState( DrawModelState_t &state ) {}		// last chance to change what is drawn
+	virtual void OnDrawModelDone( DrawModelState_t &state ) {}
 #endif
 	void		DoInternalDrawModel( ClientModelRenderInfo_t *pInfo, DrawModelState_t *pState, matrix3x4_t *pBoneToWorldArray = NULL );
 
