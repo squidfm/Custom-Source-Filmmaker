@@ -332,19 +332,43 @@ void CSFMTimeline::PaintMotion()
 	}
 	const sfm::TimeSelection &sel = SFMEd()->selection;
 	int x[4] = { X( sel.falloffIn ), X( sel.holdIn ), X( sel.holdOut ), X( sel.falloffOut ) };
-	for ( int i = MAX( x[0], Left() ); i < MIN( x[3], GetWide() ); ++i )
+	// In strips of a few pixels: every draw call is queued for the render thread (see DrawRun)
+	for ( int i = MAX( x[0], Left() ); i < MIN( x[3], GetWide() ); i += 3 )
 	{
 		// As green as the edit will be strong, and the outline shows the same thing
 		float w = sel.Weight( Time( i ) );
 		int inset = (int)( ( 1.0f - ( i < x[1] ? (float)( i - x[0] ) / MAX( x[1] - x[0], 1 ) : ( i > x[2] ? (float)( x[3] - i ) / MAX( x[3] - x[2], 1 ) : 1.0f ) ) ) * 16 );
 		surface()->DrawSetColor( (int)Lerp( w, 112, 74 ), (int)Lerp( w, 150, 142 ), (int)Lerp( w, 108, 70 ), 255 );
-		surface()->DrawFilledRect( i, y0 + inset, i + 1, y1 - inset );
+		surface()->DrawFilledRect( i, y0 + inset, MIN( i + 3, MIN( x[3], GetWide() ) ), y1 - inset );
 	}
 	for ( int i = 0; i < 4; ++i )
 	{
 		surface()->DrawSetColor( m_nHandle == i ? Color( 255, 255, 255, 255 ) : ( i == 1 || i == 2 ? Color( 220, 255, 215, 255 ) : Color( 40, 110, 40, 255 ) ) );
 		surface()->DrawFilledRect( x[i], y0 + ( i == 0 || i == 3 ? 16 : 0 ), x[i] + 2, y1 - ( i == 0 || i == 3 ? 16 : 0 ) );
 	}
+}
+
+// A curve goes to the renderer as one line, not as hundreds of short ones: each call is
+// queued for the render thread, and a few curves of single segments fill that queue up and
+// crash the material system.
+static void DrawRun( std::vector<int> &xs, std::vector<int> &ys )
+{
+	int n = (int)xs.size();
+	if ( n >= 2 )
+	{
+		// The poly line is closed; coming back one pixel lower makes it two pixels thick
+		xs.reserve( 2 * n );
+		ys.reserve( 2 * n );
+		for ( int i = n - 1; i >= 0; --i )
+		{
+			int x = xs[i], y = ys[i] + 1;
+			xs.push_back( x );
+			ys.push_back( y );
+		}
+		surface()->DrawPolyLine( &xs[0], &ys[0], (int)xs.size() );
+	}
+	xs.clear();
+	ys.clear();
 }
 
 void CSFMTimeline::PaintGraph()
@@ -389,22 +413,21 @@ void CSFMTimeline::PaintGraph()
 			break;
 		Color color = CurveColor( m_Curves[c], (int)c, IsTransformCurve( m_Curves[c] ) );
 		surface()->DrawSetColor( color );
-		int px = 0, py = 0;
-		bool bFirst = true;
+		std::vector<int> xs, ys;
+		int py = 0;
 		for ( int x = MAX( LIST, X( t0 ) ); x <= MIN( w, X( t1 ) ); x += 2 )
 		{
 			int y = Y( s.CurveValue( nShot, m_Curves[c], clamp( Time( x ), t0, t1 ) ) );
 			// Angles jump from 180 to -180; don't connect the ends
-			if ( !bFirst && !( m_Curves[c].isRotation && abs( y - py ) > 300 * m_flTall ) )
-			{
-				surface()->DrawLine( px, clamp( py, y0 - 50, y1 + 50 ), x, clamp( y, y0 - 50, y1 + 50 ) );
-				surface()->DrawLine( px, clamp( py, y0 - 50, y1 + 50 ) + 1, x, clamp( y, y0 - 50, y1 + 50 ) + 1 );
-			}
-			px = x;
+			if ( !ys.empty() && m_Curves[c].isRotation && abs( y - py ) > 300 * m_flTall )
+				DrawRun( xs, ys );
 			py = y;
-			bFirst = false;
+			xs.push_back( x );
+			ys.push_back( clamp( y, y0 - 50, y1 + 50 ) );
 		}
+		DrawRun( xs, ys );
 		std::vector<sfm::CurveKey> keys = s.Keys( nShot, m_Curves[c] );
+		int nLastX = -100, nLastY = -100;
 		for ( size_t k = 0; k < keys.size(); ++k )
 		{
 			int x = X( keys[k].time ), y = Y( keys[k].value );
@@ -412,6 +435,11 @@ void CSFMTimeline::PaintGraph()
 				continue;
 			KeyRef_t ref = { (int)c, (int)k };
 			bool bSelected = m_Keys.count( ref ) != 0;
+			// Baked curves have a key every frame; boxes on top of each other add nothing but draw calls
+			if ( !bSelected && abs( x - nLastX ) < 4 && abs( y - nLastY ) < 4 )
+				continue;
+			nLastX = x;
+			nLastY = y;
 			SFM_DrawFrame( x - 3, y - 3, x + 4, y + 4, bSelected ? Color( 255, 240, 60, 255 ) : Color( 20, 20, 20, 255 ), color );
 		}
 	}
