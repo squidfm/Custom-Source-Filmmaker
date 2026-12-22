@@ -12,6 +12,7 @@
 //==============================================//
 #include "../session.h"
 #include "../vpk.h"
+#include "../vtx.h"
 
 #include <algorithm>
 #include <math.h>
@@ -1136,6 +1137,99 @@ static void TestCameraControls()
 	CHECK( Near( s.Camera().fov, 33, 0.01f ) );
 }
 
+
+//-----------------------------------------------------------------------------
+// Mesh files of the newer model compiler: strip group headers 8 bytes longer
+//-----------------------------------------------------------------------------
+struct VtxWriter
+{
+	std::vector<unsigned char> d;
+	size_t Int( int v ) { size_t at = d.size(); d.resize( at + 4 ); memcpy( &d[at], &v, 4 ); return at; }
+	void Byte( int v ) { d.push_back( (unsigned char)v ); }
+	void Set( size_t at, int v ) { memcpy( &d[at], &v, 4 ); }
+	int Get( size_t at ) const { int v; memcpy( &v, &d[at], 4 ); return v; }
+};
+
+// One body part, one model, one LOD, one mesh with nGroups groups of 3 vertices, 3 indices, one strip
+static std::vector<unsigned char> MakeVtx( int nGroups, int nGroupSize )
+{
+	VtxWriter w;
+	w.Int( 7 ); w.Int( 24 ); w.Int( 0x00030035 ); w.Int( 3 ); w.Int( 1234 ); w.Int( 1 ); w.Int( 0 );
+	w.Int( 1 ); size_t bpOff = w.Int( 0 );
+	size_t bp = w.d.size(); w.Set( bpOff, (int)bp ); w.Int( 1 ); size_t mOff = w.Int( 0 );
+	size_t m = w.d.size(); w.Set( mOff, (int)( m - bp ) ); w.Int( 1 ); size_t lOff = w.Int( 0 );
+	size_t l = w.d.size(); w.Set( lOff, (int)( l - m ) ); w.Int( 1 ); size_t eOff = w.Int( 0 ); w.Int( 0 );
+	size_t e = w.d.size(); w.Set( eOff, (int)( e - l ) ); w.Int( nGroups ); size_t gOff = w.Int( 0 ); w.Byte( 0 );
+	size_t g0 = w.d.size(); w.Set( gOff, (int)( g0 - e ) );
+	w.d.resize( g0 + nGroups * nGroupSize, 0 );
+	for ( int g = 0; g < nGroups; ++g )
+	{
+		size_t gp = g0 + g * nGroupSize;
+		size_t verts = w.d.size();
+		for ( int v = 0; v < 3; ++v )
+		{
+			w.Byte( 1 ); w.Byte( 0 ); w.Byte( 0 ); w.Byte( 0 ); w.d.push_back( (unsigned char)( g * 10 + v ) ); w.d.push_back( 0 );
+			w.Byte( 0 ); w.Byte( 0 ); w.Byte( 0 );
+		}
+		size_t idx = w.d.size();
+		for ( int i = 0; i < 3; ++i ) { w.Byte( i ); w.Byte( 0 ); }
+		size_t strip = w.d.size();
+		w.Int( 3 ); w.Int( 0 ); w.Int( 3 ); w.Int( 0 ); w.Byte( 1 ); w.Byte( 0 ); w.Byte( 1 ); w.Int( 0 ); w.Int( 0 );
+		w.Set( gp, 3 ); w.Set( gp + 4, (int)( verts - gp ) ); w.Set( gp + 8, 3 ); w.Set( gp + 12, (int)( idx - gp ) );
+		w.Set( gp + 16, 1 ); w.Set( gp + 20, (int)( strip - gp ) ); w.d[gp + 24] = (unsigned char)( 2 + g );
+		if ( nGroupSize == 33 ) { w.Set( gp + 25, 0 ); w.Set( gp + 29, 0 ); }
+	}
+	return w.d;
+}
+
+static void TestVtx()
+{
+	std::vector<unsigned char> out;
+	// Old form, and new form with one group to a mesh: nothing to do
+	std::vector<unsigned char> old = MakeVtx( 3, 25 );
+	CHECK( !ConvertVtx( old.data(), old.size(), true, out ) );
+	std::vector<unsigned char> one = MakeVtx( 1, 33 );
+	CHECK( !ConvertVtx( one.data(), one.size(), true, out ) );
+
+	std::vector<unsigned char> in = MakeVtx( 3, 33 );
+	CHECK( ConvertVtx( in.data(), in.size(), true, out ) );
+	CHECK( out.size() > in.size() );
+	// Read back the old way: each group finds its own vertices, indices and strip
+	VtxWriter r; r.d = out;
+	int bp = r.Get( 32 ), m = bp + r.Get( bp + 4 ), l = m + r.Get( m + 4 ), e = l + r.Get( l + 4 );
+	CHECK( r.Get( e ) == 3 );
+	int g0 = e + r.Get( e + 4 );
+	for ( int g = 0; g < 3; ++g )
+	{
+		int gp = g0 + g * 25;
+		CHECK( r.Get( gp ) == 3 && r.Get( gp + 8 ) == 3 && r.Get( gp + 16 ) == 1 );
+		CHECK( r.d[ gp + 24 ] == 2 + g );
+		int verts = gp + r.Get( gp + 4 );
+		CHECK( verts > 0 && verts + 27 <= (int)r.d.size() && r.d[ verts + 4 ] == g * 10 && r.d[ verts + 9 + 4 ] == g * 10 + 1 );
+		int strip = gp + r.Get( gp + 20 );
+		CHECK( strip > 0 && r.Get( strip ) == 3 && r.Get( strip + 8 ) == 3 );
+		int idx = gp + r.Get( gp + 12 );
+		CHECK( idx > 0 && r.d[ idx + 2 ] == 1 && r.d[ idx + 4 ] == 2 );
+	}
+	// Converted once is enough
+	std::vector<unsigned char> again;
+	CHECK( !ConvertVtx( out.data(), out.size(), true, again ) );
+
+	// Damaged files are refused or converted, never read past their end
+	srand( 77 );
+	for ( int i = 0; i < 3000; ++i )
+	{
+		std::vector<unsigned char> bad = in;
+		int n = 1 + rand() % 6;
+		for ( int k = 0; k < n; ++k )
+			bad[ rand() % bad.size() ] = (unsigned char)rand();
+		if ( rand() % 4 == 0 )
+			bad.resize( rand() % bad.size() );
+		ConvertVtx( bad.data(), bad.size(), rand() % 2 != 0, out );
+	}
+	CHECK( !ConvertVtx( NULL, 0, true, out ) );
+}
+
 int main( int argc, char **argv )
 {
 	if ( argc >= 3 && !strcmp( argv[1], "write" ) )
@@ -1189,6 +1283,7 @@ int main( int argc, char **argv )
 	}
 
 	TestVpk();
+	TestVtx();
 	TestValues();
 	TestDeepChain();
 	TestHierarchy();

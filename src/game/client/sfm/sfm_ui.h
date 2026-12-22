@@ -112,4 +112,7 @@ void SFM_PlaceInView( const SFMView_t &view, Vector &origin );
 
 void SFM_Timecode( int nTime, char *pszOut, int nSize );	// 00:00:29.000
 
+// Before a model is first loaded: makes models of the newer model compiler readable
+void SFM_PrepareModel( const char *pszModel );
+
 #endif // SFM_UI_H

@@ -24,6 +24,8 @@
 #include "utlbuffer.h"
 
 #include "sfm_client.h"
+#include <set>
+#include "../../../sfm/vtx.h"
 #include "sfm_ui.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -274,6 +276,7 @@ public:
 
 	bool Create( const char *pszModel )
 	{
+		SFM_PrepareModel( pszModel );
 		int nIndex = modelinfo->GetModelIndex( pszModel );
 		if ( nIndex == -1 )
 			nIndex = modelinfo->RegisterDynamicModel( pszModel, true );
@@ -787,12 +790,62 @@ static void SequencePose( CStudioHdr &hdr, int nSequence, float flCycle, std::ve
 	}
 }
 
+//-----------------------------------------------------------------------------
+// Models from SFM's Workshop are mostly MDL version 49. Their .vtx has longer strip group
+// headers than TF2's engine reads (see vtx.h), which crashes it as soon as such a model with
+// faces is drawn. A copy in the old form goes into mod_sfm/converted, which is searched first.
+//-----------------------------------------------------------------------------
+static const char *CONVERTED = "converted";
+
+void SFM_PrepareModel( const char *pszModel )
+{
+	static std::set<std::string> s_Done;		// once a run, so a changed model is taken anew next time
+	if ( !pszModel || !*pszModel || !s_Done.insert( pszModel ).second )
+		return;
+
+	char szFull[MAX_PATH];
+	if ( !g_pFullFileSystem->RelativePathToFullPath( pszModel, "GAME", szFull, sizeof( szFull ) ) )
+		return;
+	FileHandle_t h = g_pFullFileSystem->Open( szFull, "rb" );
+	if ( !h )
+		return;
+	int header[2] = { 0, 0 };
+	g_pFullFileSystem->Read( header, sizeof( header ), h );
+	g_pFullFileSystem->Close( h );
+	if ( header[1] < 49 )
+		return;
+
+	// The .vtx next to that .mdl, not one found anywhere: an earlier copy of ours comes first
+	char szBase[MAX_PATH], szModelBase[MAX_PATH];
+	V_StripExtension( szFull, szBase, sizeof( szBase ) );
+	V_StripExtension( pszModel, szModelBase, sizeof( szModelBase ) );
+	std::string from = std::string( szBase ) + ".dx90.vtx";
+	CUtlBuffer in;
+	if ( !g_pFullFileSystem->ReadFile( from.c_str(), NULL, in ) )
+		return;
+	std::vector<unsigned char> out;
+	if ( !sfm::ConvertVtx( in.Base(), in.TellPut(), true, out ) )
+		return;
+
+	char szTo[MAX_PATH], szDir[MAX_PATH];
+	V_snprintf( szTo, sizeof( szTo ), "%s/%s/%s.dx90.vtx", engine->GetGameDirectory(), CONVERTED, szModelBase );
+	V_FixSlashes( szTo );
+	V_ExtractFilePath( szTo, szDir, sizeof( szDir ) );
+	g_pFullFileSystem->CreateDirHierarchy( szDir, NULL );
+	CUtlBuffer buf( out.data(), (int)out.size(), CUtlBuffer::READ_ONLY );
+	if ( g_pFullFileSystem->WriteFile( szTo, NULL, buf ) )
+		Msg( "SFM: %s is from the newer model compiler; using a copy of its meshes TF2's engine can read\n", pszModel );
+	else
+		Warning( "SFM: couldn't write %s; %s may not draw\n", szTo, pszModel );
+}
+
 // Straight from the model cache, whether or not the model is in the scene already
 class CSFMStudioModel
 {
 public:
 	explicit CSFMStudioModel( const char *pszModel ) : m_pStudio( NULL )
 	{
+		SFM_PrepareModel( pszModel );
 		m_h = mdlcache->FindMDL( pszModel );
 		if ( m_h != MDLHANDLE_INVALID && !mdlcache->IsErrorModel( m_h ) )
 			m_pStudio = mdlcache->GetStudioHdr( m_h );
@@ -1143,6 +1196,7 @@ bool CSFMClientImpl::Init()
 	m_Session.SetModelInfoSource( GetModelInfo );
 	static const char *folder = "scripts/sfm/animset";
 	g_pFullFileSystem->AddSearchPath( ( std::string( engine->GetGameDirectory() ) + "/" + folder ).c_str(), "SFMSCRIPTS", PATH_ADD_TO_TAIL );
+	g_pFullFileSystem->AddSearchPath( ( std::string( engine->GetGameDirectory() ) + "/" + CONVERTED ).c_str(), "GAME", PATH_ADD_TO_HEAD );
 	std::string sfm = sfm_mountsfm.GetBool() ? FindSFM() : "";
 	if ( !sfm.empty() )
 	{

@@ -1008,6 +1008,7 @@ $Project "Client (TF)"
 				"$SRCDIR\sfm\authoring.cpp" \
 				"$SRCDIR\sfm\editing.cpp" \
 				"$SRCDIR\sfm\vpk.cpp" \
+				"$SRCDIR\sfm\vtx.cpp" \
 				"$SRCDIR\sfm\rig.cpp" \
 				"$SRCDIR\sfm\script.cpp" \
 				"$SRCDIR\sfm\anim_import.cpp" \
@@ -1026,6 +1027,7 @@ $Project "Client (TF)"
 		$File	"$SRCDIR\sfm\session.h"
 		$File	"$SRCDIR\sfm\session_internal.h"
 		$File	"$SRCDIR\sfm\vpk.h"
+		$File	"$SRCDIR\sfm\vtx.h"
 		$File	"$SRCDIR\sfm\script_api.inl"
 
 		// The language of rig scripts, see src\sfm\micropython\README.md

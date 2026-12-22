@@ -426,6 +426,7 @@ public:
 	}
 	MESSAGE_FUNC( OnSelected, "FileListSelected" )
 	{
+		SFM_PrepareModel( m_pList->Selected() );
 		m_pPreview->SetMDL( m_pList->Selected() );
 		m_pPreview->LookAtMDL();
 	}
