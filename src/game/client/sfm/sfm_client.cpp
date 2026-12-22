@@ -33,7 +33,7 @@ using sfm::Session;
 using sfm::DmxElement;
 using sfm::Transform;
 
-static ConVar sfm_debug_materials( "sfm_debug_materials", "0", 0, "Say how many materials of models are replaced" );
+static ConVar sfm_debug_materials( "sfm_debug_materials", "0", 0, "1: say how many materials of models are replaced. 2: replace them with nothing, as a test" );
 static ConVar sfm_mountsfm( "sfm_mountsfm", "1", FCVAR_ARCHIVE, "Use the models, materials and scripts of an installed original Source Filmmaker" );
 static ConVar sfm_loop( "sfm_loop", "0", FCVAR_ARCHIVE, "Start over when playback reaches the end of the session" );
 
@@ -137,12 +137,8 @@ public:
 				continue;
 			}
 			AddValues( elements[i], pKeys );
-			if ( m.material && m.shader == pKeys->GetName() )
-			{
-				m.material->SetShaderAndParams( pKeys );
-				pKeys->deleteThis();
-				continue;
-			}
+			// Made anew whenever something changes: changing a material in place doesn't reach
+			// everything (flags, textures), and a new one costs little
 			Drop( m.material );
 			m.shader = pKeys->GetName();
 			static int s_nCount;
@@ -171,9 +167,12 @@ public:
 			for ( int k = 0; k < p->m_pLODs[i].numMaterials && k < (int)m_Materials.size(); ++k )
 			{
 				m_Saved.push_back( p->m_pLODs[i].ppMaterials[k] );
-				if ( m_Materials[k].material )
+				IMaterial *pOverride = m_Materials[k].material;
+				if ( pOverride && sfm_debug_materials.GetInt() == 2 )
+					pOverride = materials->FindMaterial( "debug/debugempty", TEXTURE_GROUP_OTHER );		// a test: nothing is drawn
+				if ( pOverride )
 				{
-					p->m_pLODs[i].ppMaterials[k] = m_Materials[k].material;
+					p->m_pLODs[i].ppMaterials[k] = pOverride;
 					++nSwapped;
 				}
 			}
